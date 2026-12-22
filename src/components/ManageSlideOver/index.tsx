@@ -235,10 +235,11 @@ const ManageSlideOver = ({
       (issue) => issue.status === IssueStatus.OPEN
     ) ?? [];
 
+  // Only offer Interactive Search for titles already present in the ARR library.
+  const hasStandardInteractiveSearchLink =
+    data.mediaInfo?.externalServiceId != null;
   const has4kInteractiveSearchLink =
-    data.mediaInfo?.serviceId4k != null ||
-    data.mediaInfo?.externalServiceId4k != null ||
-    Boolean(data.mediaInfo?.serviceUrl4k);
+    data.mediaInfo?.externalServiceId4k != null;
   const canUseStandardInteractiveSearch = canUseInteractiveSearchEntry({
     hasPermission,
     mediaType,
@@ -250,7 +251,7 @@ const ManageSlideOver = ({
     is4k: true,
   });
   const showInteractiveSearch =
-    canUseStandardInteractiveSearch ||
+    (hasStandardInteractiveSearchLink && canUseStandardInteractiveSearch) ||
     (has4kInteractiveSearchLink && canUse4kInteractiveSearch);
 
   const styledPlayCount = (playCount: number): JSX.Element => {
@@ -364,15 +365,16 @@ const ManageSlideOver = ({
               {intl.formatMessage(messages.interactiveSearch)}
             </h3>
             <div className="space-y-2">
-              {canUseStandardInteractiveSearch && (
-                <InteractiveSearchButton
-                  mediaType={mediaType}
-                  tmdbId={data.id}
-                  onUpdate={revalidate}
-                  className="w-full"
-                  buttonType="ghost"
-                />
-              )}
+              {hasStandardInteractiveSearchLink &&
+                canUseStandardInteractiveSearch && (
+                  <InteractiveSearchButton
+                    mediaType={mediaType}
+                    tmdbId={data.id}
+                    onUpdate={revalidate}
+                    className="w-full"
+                    buttonType="ghost"
+                  />
+                )}
               {has4kInteractiveSearchLink && canUse4kInteractiveSearch && (
                 <InteractiveSearchButton
                   mediaType={mediaType}
