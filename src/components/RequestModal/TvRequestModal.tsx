@@ -349,6 +349,22 @@ const TvRequestModal = ({
     }
   };
 
+  const isInteractiveSearchCreateResponse = (
+    data: unknown
+  ): data is InteractiveSearchCreateResponse => {
+    if (!data || typeof data !== 'object') {
+      return false;
+    }
+    const candidate = data as Partial<InteractiveSearchCreateResponse>;
+    return (
+      typeof candidate.sessionId === 'string' &&
+      candidate.sessionId.length > 0 &&
+      typeof candidate.target === 'object' &&
+      candidate.target !== null &&
+      !Array.isArray(candidate.target)
+    );
+  };
+
   const createInteractiveRequest = async () => {
     if (
       !data ||
@@ -375,27 +391,38 @@ const TvRequestModal = ({
           tags: requestOverrides.tags,
         };
       }
-      const response = await axios.post<InteractiveSearchCreateResponse>(
-        '/api/v1/interactiveSearch/request',
-        {
-          mediaId: data.id,
-          tvdbId: tvdbId ?? data.externalIds.tvdbId,
-          mediaType: 'tv',
-          is4k,
-          ignoreQuota: requestOverrides?.ignoreQuota,
-          seasons: settings.currentSettings.partialRequestsEnabled
-            ? [...selectedSeasons].sort((a, b) => a - b)
-            : getAllSeasons().filter(
-                (season) => !getAllRequestedSeasons().includes(season)
-              ),
-          ...overrideParams,
-        }
-      );
+      const response = await axios.post<
+        InteractiveSearchCreateResponse | InteractiveSearchErrorResponse
+      >('/api/v1/interactiveSearch/request', {
+        mediaId: data.id,
+        tvdbId: tvdbId ?? data.externalIds.tvdbId,
+        mediaType: 'tv',
+        is4k,
+        ignoreQuota: requestOverrides?.ignoreQuota,
+        seasons: settings.currentSettings.partialRequestsEnabled
+          ? [...selectedSeasons].sort((a, b) => a - b)
+          : getAllSeasons().filter(
+              (season) => !getAllRequestedSeasons().includes(season)
+            ),
+        ...overrideParams,
+      });
 
+      const responseData = response.data;
       revalidateInteractiveSearchData();
+      if (
+        response.status === 202 ||
+        !isInteractiveSearchCreateResponse(responseData)
+      ) {
+        addToast(intl.formatMessage(messages.noSeasonsAvailable), {
+          appearance: 'info',
+          autoDismiss: true,
+        });
+        return;
+      }
+
       setInteractiveSession({
-        sessionId: response.data.sessionId,
-        target: response.data.target,
+        sessionId: responseData.sessionId,
+        target: responseData.target,
       });
     } catch (error) {
       addToast(getInteractiveSearchErrorMessage(intl, error), {

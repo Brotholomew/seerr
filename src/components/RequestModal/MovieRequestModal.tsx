@@ -237,6 +237,22 @@ const MovieRequestModal = ({
     }
   }, [requestOverrides?.user?.id, tmdbId, user?.id]);
 
+  const isInteractiveSearchCreateResponse = (
+    data: unknown
+  ): data is InteractiveSearchCreateResponse => {
+    if (!data || typeof data !== 'object') {
+      return false;
+    }
+    const candidate = data as Partial<InteractiveSearchCreateResponse>;
+    return (
+      typeof candidate.sessionId === 'string' &&
+      candidate.sessionId.length > 0 &&
+      typeof candidate.target === 'object' &&
+      candidate.target !== null &&
+      !Array.isArray(candidate.target)
+    );
+  };
+
   const createInteractiveRequest = async () => {
     if (!data || isUpdating) {
       return;
@@ -255,21 +271,32 @@ const MovieRequestModal = ({
           tags: requestOverrides.tags,
         };
       }
-      const response = await axios.post<InteractiveSearchCreateResponse>(
-        '/api/v1/interactiveSearch/request',
-        {
-          mediaId: data.id,
-          mediaType: 'movie',
-          is4k,
-          ignoreQuota: requestOverrides?.ignoreQuota,
-          ...overrideParams,
-        }
-      );
+      const response = await axios.post<
+        InteractiveSearchCreateResponse | InteractiveSearchErrorResponse
+      >('/api/v1/interactiveSearch/request', {
+        mediaId: data.id,
+        mediaType: 'movie',
+        is4k,
+        ignoreQuota: requestOverrides?.ignoreQuota,
+        ...overrideParams,
+      });
 
+      const responseData = response.data;
       revalidateRequestData();
+      if (
+        response.status === 202 ||
+        !isInteractiveSearchCreateResponse(responseData)
+      ) {
+        addToast(intl.formatMessage(messages.interactiveSearchNoSeasons), {
+          appearance: 'info',
+          autoDismiss: true,
+        });
+        return;
+      }
+
       setInteractiveSession({
-        sessionId: response.data.sessionId,
-        target: response.data.target,
+        sessionId: responseData.sessionId,
+        target: responseData.target,
       });
     } catch (error) {
       addToast(getInteractiveSearchErrorMessage(intl, error), {
