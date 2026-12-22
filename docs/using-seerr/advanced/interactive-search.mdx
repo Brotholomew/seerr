@@ -23,13 +23,15 @@ Interactive Search is meant for deliberate per-title choices. If you find yourse
 
 ## Permissions and Security
 
-Interactive Search is visible and available only when all of these conditions are met:
+Interactive Search entry requires `REQUEST_ADVANCED`, shown as **Advanced Requests** in the user permissions editor, plus one of the following:
 
-- Your account has `REQUEST_ADVANCED`, shown as **Advanced Requests** in the user permissions editor.
-- Your account has the matching request permission for the media type and 4K setting: `REQUEST_MOVIE` or `REQUEST_TV`, or `REQUEST_4K_MOVIE` or `REQUEST_4K_TV` for 4K. Users with **Manage Requests** or **Admin** bypass this check.
-- For the new-request flow, your account must also be eligible for automatic approval for that media type and 4K setting. That means Admin, **Manage Requests**, or the relevant `AUTO_APPROVE` permission, such as `AUTO_APPROVE_MOVIE`, `AUTO_APPROVE_TV`, `AUTO_APPROVE_4K_MOVIE`, or `AUTO_APPROVE_4K_TV`.
+- For standard titles, `REQUEST` or the matching media permission (`REQUEST_MOVIE` for movies or `REQUEST_TV` for TV).
+- For 4K titles, `REQUEST_4K` or the matching 4K media permission (`REQUEST_4K_MOVIE` for movies or `REQUEST_4K_TV` for TV).
+- **Manage Requests** or **Admin**, which bypass this entry permission check.
 
-The existing-title flow does not require auto-approve eligibility, but it still requires `REQUEST_ADVANCED` and the matching request permission. For information about granting permissions, see [Editing Users](/using-seerr/users/editing-users) and [User Settings](/using-seerr/settings/users).
+The new-title request flow also requires auto-approve eligibility for the media type and 4K setting: **Manage Requests** or **Admin**, or the relevant auto-approve permission (`AUTO_APPROVE` or `AUTO_APPROVE_MOVIE`/`AUTO_APPROVE_TV` for standard titles, and `AUTO_APPROVE_4K` or `AUTO_APPROVE_4K_MOVIE`/`AUTO_APPROVE_4K_TV` for 4K). Because the new-title flow creates a normal Seerr request, it still follows normal request creation rules: the request user must also have the matching media request permission above (Admin bypasses this check, but **Manage Requests** alone does not satisfy the normal request permission check).
+
+The existing-title flow does not require auto-approve eligibility, but it still requires `REQUEST_ADVANCED` and the entry request permission (or **Manage Requests**/**Admin**). For information about granting permissions, see [Editing Users](/using-seerr/users/editing-users) and [User Settings](/using-seerr/settings/users).
 
 Radarr and Sonarr credentials never leave the Seerr server. The browser only receives normalized release information and opaque release IDs. Download URLs, magnet URLs, API keys, and internal Radarr or Sonarr addresses are not returned to the browser, and the server only grabs releases that exist in its own session cache. Interactive Search uses the same authentication and CSRF protection as the rest of Seerr, and session routes are restricted to the session owner or users with **Manage Requests**.
 
@@ -51,7 +53,7 @@ Nothing downloads automatically during this step. The request is tracked in Seer
 
 ### Back and Rollback
 
-**Back** is available only in the new-request flow. If rollback is still possible, Back cancels any pending release searches, removes the unmonitored, no-search title from Radarr or Sonarr without deleting any files, deletes the Seerr request, and returns you to the original request modal with your previous selections. Closing the dialog or pressing Escape behaves the same way.
+**Back** is available only in the new-request flow and only when Seerr created the title for that flow. If rollback is still possible, Back cancels any pending release searches, removes the unmonitored, no-search title from Radarr or Sonarr without deleting any files, deletes the Seerr request, and returns you to the original request modal with your previous selections. Closing the dialog or pressing Escape behaves the same way. If the new-request flow reused a title that already existed in Radarr or Sonarr (so the title was not created by the flow), the footer action is **Close** instead of **Back**, and the picker shows a notice that the existing title is kept.
 
 Rollback is allowed only when every one of these conditions is true:
 
@@ -61,15 +63,15 @@ Rollback is allowed only when every one of these conditions is true:
 - No other non-declined request exists for the same media and 4K setting.
 - The Seerr request still exists and is in an active state.
 
-If any condition fails, Seerr keeps both the title and the request and explains why rollback is blocked. Once rollback is no longer possible, the footer action becomes **Close** instead of **Back**.
+If any of these conditions fails when rollback is attempted, Seerr keeps both the title and the request, explains why rollback is blocked, cleans up the session, and offers only **Close** (rollback is not retried).
 
-Rollback can also fail partway through, for example if the Radarr or Sonarr title is removed but deleting the Seerr request fails, or if removing the title fails. Seerr reports the partial state explicitly instead of claiming that rollback completed, and you can retry from the same flow when the problem is resolved.
+Rollback can also fail partway through operationally, for example if removing the title from Radarr or Sonarr fails or if the title is removed but deleting the Seerr request fails. Seerr reports the partial state explicitly instead of claiming that rollback completed, keeps the session, and shows **Retry Rollback** so you can retry from the same dialog when the problem is resolved. Closing the dialog instead leaves the remaining title or request in place for you to clean up manually.
 
 ## Existing Title Flow
 
 For titles already linked to Radarr or Sonarr, open **Interactive Search** from the movie or series detail page or from the Manage panel. Eligible non-admin users can use this entry; it is not restricted to administrators. The picker opens directly on the existing Radarr or Sonarr title, and there is no add step and no rollback. Closing the picker only clears the temporary session.
 
-For TV series, the picker shows the series seasons. All non-special seasons are available, respecting your specials setting, and seasons tied to active requests are highlighted.
+For TV series, the picker shows the series seasons. All non-special seasons are available, respecting your specials setting, and seasons tied to active requests are highlighted in the picker so you can see which seasons already have requests.
 
 :::warning
 If the movie already has a file in Radarr, or any episode in a TV season already has a file in Sonarr, choosing a lower-quality or non-upgrade release may fail to import. Radarr or Sonarr may accept the grab, but that does not guarantee the release will import or replace the existing file. Seerr warns you when this applies and does not claim the import succeeded.
@@ -89,14 +91,14 @@ The picker distinguishes season packs from single-episode and multi-episode rele
 
 ### Fill Remaining Episodes
 
-Each season has a **Fill remaining episodes with profile settings** option. It is off by default.
+For TV, the picker has a single **Fill remaining episodes with profile settings** checkbox in the selection summary/footer that applies to all seasons, not one checkbox per season. It is off by default. Covered and missing episodes are shown per season in the season panels and in the selection summary.
 
 - **Off:** only the episodes covered by your selected releases are grabbed and frozen. Unselected episodes keep their current monitoring state and are left untouched.
-- **On:** for each season where every selected release was grabbed successfully, Seerr marks the remaining, uncovered episodes as monitored and triggers searches for them using your Radarr or Sonarr profile settings. If any selected release in a season fails to grab, Seerr skips fill remaining for that season and reports it.
+- **On:** for each season where every selected release was grabbed successfully, Seerr marks the remaining, uncovered episodes as monitored and triggers searches for them using your Radarr or Sonarr profile settings. If any selected release in a season fails to grab, Seerr skips fill remaining for that season and reports it. Seerr also skips any truncated season and reports that fill remaining could not be completed.
 
 ### Truncated Results
 
-Release searches return at most 500 releases per movie or season. If more results exist, Seerr marks the response as truncated and shows a warning that coverage is incomplete. For a truncated TV season, Fill Remaining is disabled because Seerr cannot reliably determine complete coverage. Applying a selection from a truncated result still requires explicit confirmation.
+Release searches return at most 500 releases per movie or season. If more results exist, Seerr marks the response as truncated and shows a warning that coverage is incomplete. Fill Remaining is disabled whenever any loaded season's release list is truncated, because Seerr cannot reliably determine complete coverage. Applying a selection from a truncated result still requires explicit confirmation.
 
 ## Applying Selections
 
@@ -109,7 +111,7 @@ After a successful grab, Seerr freezes monitoring for the picked items:
 - For a movie, the Radarr movie is set to unmonitored.
 - For TV, episodes covered by successful picks are set to unmonitored. A season pack covers all episodes in that season; episode and multi-episode releases cover their listed episodes.
 
-Only successful picks are frozen. Other seasons and episodes are not changed, and failed picks are not frozen. If some selections fail, Seerr returns a per-selection result with status `partial` or `failed`, keeps the failed selections in the picker for retry, and does not silently drop any selection. Successful selections remain frozen. Fix retryable errors, such as an expired release cache, and apply the remaining selections again.
+Only successful picks are frozen. Other seasons and episodes are not changed, and failed picks are not frozen. If some selections fail, Seerr returns a per-selection result with status `partial` or `failed`, keeps the failed selections in the picker for retry, and does not silently drop any selection. Successful selections remain frozen. Even when every grab succeeds, a monitoring freeze error or a Fill Remaining error (for example, skipping a truncated season) makes the response `partial`: the picker surfaces the freeze and gap-fill errors, keeps the session open, and leaves your selections in place so you can retry. Fix retryable errors, such as an expired release cache, and apply the remaining selections again.
 
 ### Expired Release Cache
 
@@ -128,7 +130,7 @@ Your server also limits concurrent release searches per user and server. If you 
 **Use Profile Settings** leaves manual mode and returns the title or seasons to normal automatic management. Seerr preserves the current Radarr or Sonarr profile, root folder, language, and tag settings and triggers explicit searches:
 
 - **Movie:** sets the Radarr movie to monitored and triggers a `MoviesSearch` command.
-- **TV:** sets the series and the selected seasons or episodes to monitored and triggers a `SeasonSearch` command for each season. Per-season search errors are reported instead of being hidden.
+- **TV:** sets the series and the selected seasons or episodes to monitored and triggers a `SeasonSearch` command for each season. Per-season search errors are reported in the picker instead of being hidden, and the session stays open for retry when the operation reports failure.
 
 The season scope depends on the flow:
 
@@ -139,10 +141,10 @@ Movies ignore seasons. Unlike Apply, which grabs your hand-picked releases and f
 
 ## Limitations
 
-Interactive Search does not add a database table or migration. Sessions, release caches, search cancellation state, rollback metadata, and the active-request registry are kept in memory with expiration and size limits.
+Interactive Search does not add a database table or migration. Sessions, release caches, search cancellation state, rollback metadata, and the active-request registry are kept in memory only; they are not persisted or migrated and expire with the session or their configured cache lifetime (sessions expire after 2 hours of inactivity).
 
-- Restarting Seerr clears active sessions and release caches. Open a new Interactive Search session and search again; old release IDs will no longer work.
-- After a Seerr restart, or when an administrator edits the request (for example, changing its status or request details), normal Radarr or Sonarr request synchronization may run again and re-monitor or search the title. This can undo the manual monitoring freeze. This version intentionally avoids a schema change; keep the request unchanged after applying manual picks if you need the freeze to persist.
+- Restarting Seerr clears active sessions, the active-request registry, and release caches. Open a new Interactive Search session and search again; old release IDs will no longer work.
+- After a Seerr restart, after a session or registry entry expires, or when an administrator edits the request (for example, changing its status or request details), normal Radarr or Sonarr request synchronization may run again and re-monitor or search the title. This can undo the manual monitoring freeze. This version intentionally avoids a schema change; keep the request unchanged after applying manual picks if you need the freeze to persist.
 
 The following are out of scope for Interactive Search:
 
@@ -176,7 +178,7 @@ Slow indexers and FlareSolverr can take minutes to answer. Wait for the per-requ
 
 ### Permission Denied
 
-All Interactive Search endpoints require `REQUEST_ADVANCED` and the matching movie or TV request permission for the 4K setting. The new-request flow also requires auto-approve eligibility. Check the user's permissions in [Editing Users](/using-seerr/users/editing-users) or the defaults in [User Settings](/using-seerr/settings/users).
+All Interactive Search endpoints require `REQUEST_ADVANCED` and the entry request permission for the media type and 4K setting (`REQUEST`/`REQUEST_MOVIE`/`REQUEST_TV` or `REQUEST_4K`/`REQUEST_4K_MOVIE`/`REQUEST_4K_TV`, or **Manage Requests**/**Admin**). The new-request flow also requires auto-approve eligibility and still follows normal media request permission checks when creating the request (Admin bypasses those checks). Check the user's permissions in [Editing Users](/using-seerr/users/editing-users) or the defaults in [User Settings](/using-seerr/settings/users).
 
 ### Duplicate Request or Request Creation Failed
 
@@ -184,15 +186,17 @@ Seerr still applies normal request rules. If a request already exists, if the ti
 
 ### Results Are Truncated
 
-A movie or season returned more than 500 releases, so Seerr cut off the list and marked it as truncated. Coverage is incomplete: verify your selections carefully, confirm before applying, and note that Fill Remaining is disabled for a truncated season. Triggering a fresh search may return a different ordering, but the cap still applies.
+A movie or season returned more than 500 releases, so Seerr cut off the list and marked it as truncated. Coverage is incomplete: verify your selections carefully, confirm before applying, and note that Fill Remaining is disabled whenever any loaded season is truncated. Triggering a fresh search may return a different ordering, but the cap still applies.
 
 ### Rollback Was Blocked or Partially Failed
 
-If Seerr keeps the title and request, the response includes a reason such as `has_file`, `active_download`, `other_requests`, `existing_title`, `not_created_by_flow`, or `session_expired`. Remove the blocker if you still want to roll back, then retry Back while the session is still open. If only one side of a rollback succeeded, the response reports the partial state; retry to finish cleanup or manage the remaining title in Radarr or Sonarr and the request in Seerr manually.
+If a rollback predicate fails (`has_file`, `active_download`, `other_requests`, `existing_title`, `not_created_by_flow`, `request_missing`, or `request_not_active`), Seerr keeps the title and request, explains why rollback was blocked, cleans up the session, and closes the rollback flow with **Close**. Existing titles and titles not created by the flow are never rolled back; for file, download, or other-request blockers, resolve the blocker and start a new Interactive Search flow if you still want to roll back.
+
+If rollback fails partway through, such as `arr_removal_failed` (title could not be removed) or `request_deletion_failed` (title was removed but the Seerr request could not be deleted), Seerr reports the partial state, keeps the session, and shows **Retry Rollback**. Retry after resolving the issue, or close the dialog and manage the remaining title in Radarr or Sonarr and request in Seerr manually.
 
 ### Apply Partially Failed
 
-Seerr keeps failed selections in the picker and returns per-selection errors. Retryable errors such as `release_cache_expired` can be fixed by searching again; other errors include `grab_failed`, `arr_auth_failed`, `arr_unreachable`, and `arr_timeout`. Successful selections are already frozen, and failed selections leave their monitoring unchanged.
+Seerr keeps failed selections in the picker and returns per-selection errors. Retryable errors such as `release_cache_expired` can be fixed by searching again; other errors include `grab_failed`, `arr_auth_failed`, `arr_unreachable`, and `arr_timeout`. Successful selections are already frozen, and failed selections leave their monitoring unchanged. Monitoring freeze errors and Fill Remaining errors also produce a partial response and are displayed in the picker; the session stays open for retry.
 
 ### The Existing File Was Not Replaced
 

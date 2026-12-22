@@ -2189,19 +2189,21 @@ components:
             - tv
           example: movie
         mediaId:
-          type: number
+          type: integer
+          minimum: 1
           description: TMDB ID of the movie or series.
           example: 603
         tvdbId:
-          type: number
+          type: integer
+          minimum: 1
           description: TheTVDB ID of the series. Required for TV sessions when it cannot be resolved from TMDB.
           example: 12345
         seasons:
           type: array
           items:
-            type: number
+            type: integer
             minimum: 0
-          description: Season numbers to request for a TV series.
+          description: Season numbers to request for a TV series. Required and non-empty for TV requests; specials (season 0) are allowed.
           example:
             - 1
             - 2
@@ -2210,10 +2212,10 @@ components:
           default: false
           example: false
         serverId:
-          type: number
+          type: integer
           example: 0
         profileId:
-          type: number
+          type: integer
           example: 3
         profileName:
           type: string
@@ -2222,16 +2224,17 @@ components:
           type: string
           example: /movies
         languageProfileId:
-          type: number
+          type: integer
           example: 1
         userId:
-          type: number
+          type: integer
+          minimum: 1
           description: Request on behalf of another user. Requires permission to manage requests or users.
           example: 7
         tags:
           type: array
           items:
-            type: number
+            type: integer
           example:
             - 4
         ignoreQuota:
@@ -2548,11 +2551,13 @@ components:
       properties:
         releaseId:
           type: string
+          minLength: 1
           description: Opaque release ID returned by the releases endpoint.
           example: opaque-stable-release-id
         seasonNumber:
-          type: number
-          description: Required for TV selections.
+          type: integer
+          minimum: 0
+          description: Required for TV selections; specials (season 0) are allowed.
           example: 1
       required:
         - releaseId
@@ -2561,6 +2566,7 @@ components:
       properties:
         selections:
           type: array
+          minItems: 1
           items:
             $ref: '#/components/schemas/InteractiveSearchSelection'
         fillRemaining:
@@ -2713,10 +2719,11 @@ components:
       properties:
         seasons:
           type: array
+          minItems: 1
           items:
-            type: number
+            type: integer
             minimum: 0
-          description: TV seasons to restore and search. Defaults depend on the session flow.
+          description: TV seasons to restore and search. Defaults depend on the session flow; when provided, must be non-empty with specials (season 0) allowed.
           example:
             - 1
             - 2
@@ -9058,13 +9065,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '409':
-          description: Duplicate request (`duplicate_request`), missing TheTVDB ID (`tvdb_id_missing`), or Radarr/Sonarr conflict (`arr_conflict`)
+          description: Duplicate request (`duplicate_request`), missing TheTVDB ID (`tvdb_id_missing`), title metadata resolution failure (`request_failed`), or Radarr/Sonarr conflict (`arr_conflict`)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '502':
-          description: Radarr or Sonarr connection or authentication error after request rollback
+          description: Radarr or Sonarr connection or authentication error after request rollback (`arr_unreachable` or `arr_auth_failed`)
           content:
             application/json:
               schema:
@@ -9099,6 +9106,7 @@ paths:
           required: true
           schema:
             type: integer
+            minimum: 1
             example: 603
         - in: query
           name: is4k
@@ -9120,6 +9128,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchTargetResponse'
+        '400':
+          description: Invalid query parameters (`invalid_body`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '403':
           description: Missing permission (`missing_permission`)
           content:
@@ -9128,6 +9148,24 @@ paths:
                 $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '404':
           description: Title not found in Radarr or Sonarr (`not_in_arr`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Missing TheTVDB ID for a TV series (`tvdb_id_missing`) or no Radarr/Sonarr server configured (`arr_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Radarr or Sonarr connection, authentication, or lookup error (`arr_unreachable`, `arr_auth_failed`, or `unknown_error`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr request timed out (`arr_timeout`)
           content:
             application/json:
               schema:
@@ -9157,11 +9195,16 @@ paths:
           example: 1
         - in: query
           name: refresh
-          description: If true, bypass the short-lived result cache and search Radarr or Sonarr again.
+          description: If true, bypass the short-lived result cache and search Radarr or Sonarr again. Accepts a boolean or the strings `true` and `false`.
           required: false
           schema:
-            type: boolean
             default: false
+            anyOf:
+              - type: boolean
+              - type: string
+                enum:
+                  - 'true'
+                  - 'false'
           example: false
       responses:
         '200':
@@ -9171,7 +9214,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchReleasesResponse'
         '400':
-          description: Invalid season number (`invalid_season`)
+          description: Invalid season number (`invalid_season`) or invalid boolean query parameter (`invalid_body`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '401':
+          description: Authentication required
           content:
             application/json:
               schema:
@@ -9246,7 +9295,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchGrabResponse'
         '400':
-          description: Multiple movie selections (`multiple_movie_selections`), overlapping selections (`overlapping_selections`), or invalid season (`invalid_season`)
+          description: Invalid request body (`invalid_body`), multiple movie selections (`multiple_movie_selections`), overlapping selections (`overlapping_selections`), invalid season (`invalid_season`), or season not available in this session (`season_not_in_request`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '401':
+          description: Authentication required
           content:
             application/json:
               schema:
@@ -9310,7 +9365,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchUseProfileResponse'
         '400':
-          description: Invalid season selection (`invalid_season`)
+          description: Invalid request body (`invalid_body`) or invalid season selection (`invalid_season`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '401':
+          description: Authentication required
           content:
             application/json:
               schema:
@@ -9367,6 +9428,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchRollbackResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '403':
           description: Missing permission (`missing_permission`) or session belongs to another user
           content:
@@ -9379,8 +9446,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Radarr or Sonarr server is no longer configured (`arr_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
         '502':
-          description: Rollback failed (`rollback_failed`) or Radarr/Sonarr connection error
+          description: Rollback failed (`rollback_failed`) or Radarr/Sonarr connection or authentication error (`arr_unreachable` or `arr_auth_failed`)
           content:
             application/json:
               schema:
