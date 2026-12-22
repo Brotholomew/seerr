@@ -3,7 +3,6 @@ import type { SelectionConflict } from '@app/utils/interactiveSearchCoverage';
 import type {
   InteractiveSearchGrabError,
   InteractiveSearchReleasesResponse,
-  InteractiveSearchRollbackResponse,
 } from '@server/interfaces/api/interactiveSearchInterfaces';
 
 export interface SeasonRequestState {
@@ -19,18 +18,4 @@ export type InteractiveSearchGrabErrorMap = Record<
   InteractiveSearchGrabError
 >;
 
-export const isPartialRollbackResponse = (
-  response: InteractiveSearchRollbackResponse
-): boolean => {
-  if (response.rolledBack) {
-    return false;
-  }
-
-  return (
-    response.deletedRequest !== response.removedFromArr ||
-    response.deletedRequest ||
-    response.removedFromArr ||
-    response.reason === 'rollback_failed' ||
-    response.reason === 'partial_rollback'
-  );
-};
+export { isPartialRollbackResponse } from '@app/utils/interactiveSearchCoverage';

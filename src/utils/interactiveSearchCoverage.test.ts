@@ -1,19 +1,24 @@
 import { MediaType } from '@server/constants/media';
 import type {
   InteractiveSearchRelease,
+  InteractiveSearchRollbackResponse,
   InteractiveSearchTarget,
 } from '@server/interfaces/api/interactiveSearchInterfaces';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildGrabSelections,
+  getActiveRequestedSeasonNumbers,
   getReleaseEpisodeNumbers,
+  getReleaseKind,
   getSeasonCoverage,
   getSeasonEpisodeNumbers,
   getSeasonReleaseConflict,
   getSeasonScope,
   getUseProfileSeasonNumbers,
   hasTruncatedReleaseData,
+  isPartialRollbackResponse,
+  reconcileReleaseSelections,
   validateMovieSelection,
   validateTvSelections,
 } from './interactiveSearchCoverage';
@@ -147,6 +152,104 @@ describe('episode helpers', () => {
     });
     assert.deepEqual(partialCoverage.coveredEpisodeNumbers, [1, 2]);
     assert.deepEqual(partialCoverage.missingEpisodeNumbers, [3, 4]);
+  });
+});
+
+describe('release type classification', () => {
+  it('classifies full seasons as packs regardless of isPartialSeason', () => {
+    const release = createRelease({
+      id: 'pack',
+      fullSeason: true,
+      isPartialSeason: true,
+      episodeNumbers: [1, 2],
+      episodeCount: 2,
+    });
+
+    assert.equal(getReleaseKind(release), 'pack');
+  });
+
+  it('labels multi-episode releases as multi instead of partial packs', () => {
+    const release = createRelease({
+      id: 'multi',
+      fullSeason: false,
+      isPartialSeason: true,
+      episodeNumbers: [1, 2],
+      episodeCount: 2,
+    });
+
+    assert.equal(getReleaseKind(release), 'multi');
+    assert.equal(getReleaseKind(createRelease({ id: 'single' })), 'single');
+  });
+});
+
+describe('isPartialRollbackResponse', () => {
+  const createResponse = (
+    overrides: Partial<InteractiveSearchRollbackResponse> = {}
+  ): InteractiveSearchRollbackResponse => ({
+    rolledBack: false,
+    reason: null,
+    keptTitle: true,
+    deletedRequest: false,
+    removedFromArr: false,
+    ...overrides,
+  });
+
+  it('treats arr_removal_failed and request_deletion_failed as partial', () => {
+    assert.equal(
+      isPartialRollbackResponse(
+        createResponse({ reason: 'arr_removal_failed' })
+      ),
+      true
+    );
+    assert.equal(
+      isPartialRollbackResponse(
+        createResponse({
+          reason: 'request_deletion_failed',
+          removedFromArr: true,
+        })
+      ),
+      true
+    );
+  });
+
+  it('treats mismatched flags and legacy failures as partial', () => {
+    assert.equal(
+      isPartialRollbackResponse(
+        createResponse({ deletedRequest: true, removedFromArr: false })
+      ),
+      true
+    );
+    assert.equal(
+      isPartialRollbackResponse(createResponse({ reason: 'rollback_failed' })),
+      true
+    );
+    assert.equal(
+      isPartialRollbackResponse(createResponse({ reason: 'partial_rollback' })),
+      true
+    );
+  });
+
+  it('does not mark successful or blocked kept-title responses as partial', () => {
+    assert.equal(
+      isPartialRollbackResponse(
+        createResponse({
+          rolledBack: true,
+          deletedRequest: true,
+          removedFromArr: true,
+        })
+      ),
+      false
+    );
+    assert.equal(
+      isPartialRollbackResponse(createResponse({ reason: 'has_file' })),
+      false
+    );
+    assert.equal(
+      isPartialRollbackResponse(
+        createResponse({ reason: 'not_created_by_flow' })
+      ),
+      false
+    );
   });
 });
 
@@ -461,6 +564,29 @@ describe('season scope and use profile seasons', () => {
     assert.equal(scope[2].episodeCount, 0);
   });
 
+  it('reports active requested seasons for TV targets', () => {
+    assert.deepEqual(
+      getActiveRequestedSeasonNumbers(
+        createTarget({ requestedSeasons: [3, 1, 3, 2] })
+      ),
+      [1, 2, 3]
+    );
+    assert.deepEqual(
+      getActiveRequestedSeasonNumbers(createTarget({ requestedSeasons: null })),
+      []
+    );
+    assert.deepEqual(
+      getActiveRequestedSeasonNumbers(
+        createTarget({
+          mediaType: MediaType.MOVIE,
+          requestedSeasons: [1],
+          seasons: null,
+        })
+      ),
+      []
+    );
+  });
+
   it('shows all target seasons including specials for existing flow', () => {
     const target = createTarget({ requestedSeasons: [1] });
     const scope = getSeasonScope(target, 'existing');
@@ -504,6 +630,50 @@ describe('season scope and use profile seasons', () => {
     );
 
     assert.deepEqual(getUseProfileSeasonNumbers(target, 'existing'), [1, 2]);
+  });
+});
+
+describe('reconcileReleaseSelections', () => {
+  it('keeps selected releases present in the refreshed list', () => {
+    const kept = createRelease({ id: 'kept' });
+    const removed = createRelease({ id: 'removed', title: 'Removed Release' });
+    const result = reconcileReleaseSelections(
+      [kept, removed],
+      [createRelease({ id: 'kept' }), createRelease({ id: 'new' })]
+    );
+
+    assert.deepEqual(
+      result.selectedReleases.map((release) => release.id),
+      ['kept']
+    );
+    assert.deepEqual(
+      result.removedReleases.map((release) => release.id),
+      ['removed']
+    );
+    assert.deepEqual(result.removedReleaseIds, ['removed']);
+  });
+
+  it('removes all selections when the refreshed list has no matching ids', () => {
+    const first = createRelease({ id: 'first' });
+    const second = createRelease({ id: 'second' });
+    const result = reconcileReleaseSelections([first, second], []);
+
+    assert.deepEqual(result.selectedReleases, []);
+    assert.deepEqual(
+      result.removedReleases.map((release) => release.id),
+      ['first', 'second']
+    );
+    assert.deepEqual(result.removedReleaseIds, ['first', 'second']);
+  });
+
+  it('returns no changes when there are no selections', () => {
+    const result = reconcileReleaseSelections([], [createRelease({ id: 'a' })]);
+
+    assert.deepEqual(result, {
+      selectedReleases: [],
+      removedReleases: [],
+      removedReleaseIds: [],
+    });
   });
 });
 

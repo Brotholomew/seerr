@@ -29,11 +29,13 @@ import { useLockBodyScroll } from '@app/hooks/useLockBodyScroll';
 import useToasts from '@app/hooks/useToasts';
 import {
   buildGrabSelections,
+  getActiveRequestedSeasonNumbers,
   getSeasonCoverage,
   getSeasonReleaseConflict,
   getSeasonScope,
   getUseProfileSeasonNumbers,
   hasTruncatedReleaseData,
+  reconcileReleaseSelections,
   validateMovieSelection,
   validateTvSelections,
 } from '@app/utils/interactiveSearchCoverage';
@@ -78,6 +80,15 @@ interface RollbackState {
   partial: boolean;
 }
 
+interface StaleSelectionNotice {
+  seasonNumber: number | null;
+  releaseId: string;
+  title: string;
+}
+
+const getStaleNoticeScopeKey = (seasonNumber: number | null): string =>
+  seasonNumber === null ? 'movie' : `season:${seasonNumber}`;
+
 const InteractiveSearchModal = ({
   mode,
   sessionId,
@@ -94,6 +105,8 @@ const InteractiveSearchModal = ({
   const baseId = useId();
   const mediaType: 'movie' | 'tv' =
     target.mediaType === 'movie' ? 'movie' : 'tv';
+  const isNewFlowRollbackAvailable =
+    mode === 'new' && target.canRollback === true;
   const dialogRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
@@ -128,6 +141,9 @@ const InteractiveSearchModal = ({
   const [rollbackState, setRollbackState] = useState<RollbackState | null>(
     null
   );
+  const [staleSelectionNotices, setStaleSelectionNotices] = useState<
+    StaleSelectionNotice[]
+  >([]);
 
   useLockBodyScroll(true);
 
@@ -160,6 +176,24 @@ const InteractiveSearchModal = ({
     seasonControllersRef.current.clear();
   }, []);
 
+  const clearStaleSelectionNotice = useCallback(
+    (seasonNumber: number | null) => {
+      setStaleSelectionNotices((previous) => {
+        if (previous.length === 0) {
+          return previous;
+        }
+
+        const scopeKey = getStaleNoticeScopeKey(seasonNumber);
+        const next = previous.filter(
+          (notice) => getStaleNoticeScopeKey(notice.seasonNumber) !== scopeKey
+        );
+
+        return next.length === previous.length ? previous : next;
+      });
+    },
+    []
+  );
+
   const fetchMovieReleases = useCallback(
     async (refresh = false) => {
       if (movieControllerRef.current && !refresh) {
@@ -191,6 +225,7 @@ const InteractiveSearchModal = ({
         }
 
         movieControllerRef.current = null;
+        clearStaleSelectionNotice(null);
         setMovieState({ status: 'success', data: response.data });
       } catch (error) {
         if (movieControllerRef.current !== controller || !mountedRef.current) {
@@ -210,7 +245,7 @@ const InteractiveSearchModal = ({
         });
       }
     },
-    [sessionId]
+    [clearStaleSelectionNotice, sessionId]
   );
 
   const fetchSeasonReleases = useCallback(
@@ -258,6 +293,7 @@ const InteractiveSearchModal = ({
         }
 
         seasonControllersRef.current.delete(seasonNumber);
+        clearStaleSelectionNotice(seasonNumber);
         setSeasonStates((previous) => ({
           ...previous,
           [seasonNumber]: { status: 'success', data: response.data },
@@ -297,7 +333,7 @@ const InteractiveSearchModal = ({
         }));
       }
     },
-    [sessionId]
+    [clearStaleSelectionNotice, sessionId]
   );
 
   useEffect(() => {
@@ -318,6 +354,127 @@ const InteractiveSearchModal = ({
     () => getUseProfileSeasonNumbers(target, mode),
     [target, mode]
   );
+  const activeRequestedSeasonSet = useMemo(
+    () => new Set(getActiveRequestedSeasonNumbers(target)),
+    [target]
+  );
+
+  useEffect(() => {
+    const applyStaleSelectionNotices = (
+      removals: {
+        seasonNumber: number | null;
+        release: InteractiveSearchRelease;
+      }[]
+    ) => {
+      if (removals.length === 0) {
+        return;
+      }
+
+      setStaleSelectionNotices((previous) => {
+        const affectedScopes = new Set(
+          removals.map(({ seasonNumber }) =>
+            getStaleNoticeScopeKey(seasonNumber)
+          )
+        );
+        const retained = previous.filter(
+          (notice) =>
+            !affectedScopes.has(getStaleNoticeScopeKey(notice.seasonNumber))
+        );
+
+        return [
+          ...retained,
+          ...removals.map(({ seasonNumber, release }) => ({
+            seasonNumber,
+            releaseId: release.id,
+            title: release.title,
+          })),
+        ];
+      });
+
+      const details = removals
+        .map(({ seasonNumber, release }) =>
+          seasonNumber === null
+            ? release.title
+            : `${getSeasonDisplayName(intl, seasonNumber)} — ${release.title}`
+        )
+        .join('; ');
+
+      addToast(
+        intl.formatMessage(messages.staleSelectionRemovedToast, { details }),
+        { appearance: 'warning', autoDismiss: true }
+      );
+    };
+
+    if (mediaType === 'movie') {
+      if (!movieState.data || !selectedMovieRelease) {
+        return;
+      }
+
+      if (
+        movieState.data.releases.some(
+          (release) => release.id === selectedMovieRelease.id
+        )
+      ) {
+        return;
+      }
+
+      const removed = selectedMovieRelease;
+      setSelectedMovieRelease(null);
+      applyStaleSelectionNotices([{ seasonNumber: null, release: removed }]);
+      return;
+    }
+
+    const removals: {
+      seasonNumber: number;
+      release: InteractiveSearchRelease;
+    }[] = [];
+    let nextSelectedBySeason: Record<
+      number,
+      InteractiveSearchRelease[]
+    > | null = null;
+
+    for (const season of seasons) {
+      const seasonNumber = season.seasonNumber;
+      const data = seasonStates[seasonNumber]?.data;
+      const selected = selectedBySeason[seasonNumber];
+
+      if (!data || !selected || selected.length === 0) {
+        continue;
+      }
+
+      const reconciliation = reconcileReleaseSelections(
+        selected,
+        data.releases
+      );
+
+      if (reconciliation.removedReleases.length === 0) {
+        continue;
+      }
+
+      if (!nextSelectedBySeason) {
+        nextSelectedBySeason = { ...selectedBySeason };
+      }
+      nextSelectedBySeason[seasonNumber] = reconciliation.selectedReleases;
+
+      for (const release of reconciliation.removedReleases) {
+        removals.push({ seasonNumber, release });
+      }
+    }
+
+    if (nextSelectedBySeason) {
+      setSelectedBySeason(nextSelectedBySeason);
+      applyStaleSelectionNotices(removals);
+    }
+  }, [
+    addToast,
+    intl,
+    mediaType,
+    movieState.data,
+    seasons,
+    seasonStates,
+    selectedBySeason,
+    selectedMovieRelease,
+  ]);
 
   const tvValidation = useMemo(
     () =>
@@ -825,7 +982,21 @@ const InteractiveSearchModal = ({
 
     abortAllSearches();
 
-    if (mode === 'existing') {
+    if (!isNewFlowRollbackAvailable) {
+      if (mode === 'new') {
+        // New flow started on a pre-existing ARR title: Close ends the flow
+        // without rollback. Session cleanup is best effort only.
+        void axios
+          .delete(
+            `/api/v1/interactiveSearch/session/${encodeURIComponent(sessionId)}`
+          )
+          .catch(() => {
+            // Best-effort cleanup only; Close must not imply rollback.
+          });
+        onClose();
+        return;
+      }
+
       setPendingAction('back');
 
       try {
@@ -911,6 +1082,7 @@ const InteractiveSearchModal = ({
     }
   }, [
     abortAllSearches,
+    isNewFlowRollbackAvailable,
     mode,
     notifyDataChanged,
     onBack,
@@ -1023,7 +1195,7 @@ const InteractiveSearchModal = ({
   const isApplying = pendingAction === 'apply';
   const isApplyingProfile = pendingAction === 'profile';
   const isRetryingRollback = pendingAction === 'retryRollback';
-  const isBackAction = mode === 'new' && !rollbackState;
+  const isBackAction = isNewFlowRollbackAvailable && !rollbackState;
   const applyDisabled =
     pending ||
     (mediaType === 'movie' ? !movieValidation.valid : !tvValidation.valid) ||
@@ -1085,6 +1257,9 @@ const InteractiveSearchModal = ({
         coverage={coverage}
         errorsByReleaseId={grabErrorsBySeason.tv[seasonNumber] ?? {}}
         fillRemaining={fillRemaining && canFillRemaining}
+        isRequested={
+          mode === 'existing' && activeRequestedSeasonSet.has(seasonNumber)
+        }
         idPrefix={`${baseId}-season-${seasonNumber}-${index}`}
       />
     );
@@ -1183,12 +1358,50 @@ const InteractiveSearchModal = ({
             </div>
           ) : (
             <>
+              {staleSelectionNotices.length > 0 && (
+                <div role="status" aria-live="polite" className="mb-4">
+                  <Alert
+                    title={intl.formatMessage(messages.staleSelectionTitle)}
+                    type="warning"
+                  >
+                    <ul className="list-disc space-y-0.5 pl-4">
+                      {staleSelectionNotices.map((notice) => (
+                        <li
+                          key={`${getStaleNoticeScopeKey(
+                            notice.seasonNumber
+                          )}-${notice.releaseId}`}
+                        >
+                          {notice.seasonNumber === null
+                            ? intl.formatMessage(
+                                messages.staleSelectionRemovedMovie,
+                                { title: notice.title }
+                              )
+                            : intl.formatMessage(
+                                messages.staleSelectionRemovedSeason,
+                                {
+                                  season: getSeasonDisplayName(
+                                    intl,
+                                    notice.seasonNumber
+                                  ),
+                                  title: notice.title,
+                                }
+                              )}
+                        </li>
+                      ))}
+                    </ul>
+                  </Alert>
+                </div>
+              )}
+
               {mode === 'new' && (
                 <div className="mb-4">
                   <Alert type="info">
-                    {intl.formatMessage(messages.newFlowNotice, {
-                      serverName: target.serverName,
-                    })}
+                    {intl.formatMessage(
+                      target.createdByFlow
+                        ? messages.newFlowNotice
+                        : messages.newFlowExistingTitleNotice,
+                      { serverName: target.serverName }
+                    )}
                   </Alert>
                 </div>
               )}
@@ -1231,17 +1444,29 @@ const InteractiveSearchModal = ({
               {grabFeedback && (
                 <div role="alert" className="mb-4">
                   <Alert
-                    title={intl.formatMessage(messages.grabFailedTitle)}
+                    title={intl.formatMessage(
+                      grabFeedback.status === 'partial'
+                        ? messages.grabPartialTitle
+                        : messages.grabFailedTitle
+                    )}
                     type="error"
                   >
                     <p>
                       {ensureSentence(
                         grabFeedback.message ||
-                          intl.formatMessage(messages.grabFailedDescription)
+                          intl.formatMessage(
+                            grabFeedback.status === 'partial'
+                              ? messages.grabPartialDescription
+                              : messages.grabFailedDescription
+                          )
                       )}
                     </p>
                     <p className="mt-1">
-                      {intl.formatMessage(messages.grabFailedDescription)}
+                      {intl.formatMessage(
+                        grabFeedback.status === 'partial'
+                          ? messages.grabPartialDescription
+                          : messages.grabFailedDescription
+                      )}
                     </p>
                     {grabFeedback.results.some((result) => !result.success) && (
                       <ul className="mt-2 list-disc space-y-1 pl-4">

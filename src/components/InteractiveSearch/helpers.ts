@@ -1,10 +1,13 @@
 import messages from '@app/components/InteractiveSearch/messages';
 import type { InteractiveSearchApiErrorInfo } from '@app/hooks/useInteractiveSearch';
-import type { SelectionConflict } from '@app/utils/interactiveSearchCoverage';
+import {
+  getReleaseKind,
+  type SelectionConflict,
+} from '@app/utils/interactiveSearchCoverage';
 import type { InteractiveSearchRelease } from '@server/interfaces/api/interactiveSearchInterfaces';
 import type { IntlShape } from 'react-intl';
 
-export type ReleaseKind = 'pack' | 'single' | 'multi';
+export { getReleaseKind };
 
 const sentenceEnd = /[.!?]$/;
 
@@ -160,29 +163,15 @@ export const getConflictMessage = (
   }
 };
 
-export const getReleaseKind = (
-  release: InteractiveSearchRelease
-): ReleaseKind => {
-  if (release.fullSeason) {
-    return 'pack';
-  }
-
-  const episodeCount =
-    release.episodeNumbers?.length ?? release.episodeCount ?? 1;
-
-  return episodeCount > 1 ? 'multi' : 'single';
-};
-
 export const getReleaseTypeLabel = (
   intl: IntlShape,
   release: InteractiveSearchRelease
 ): string => {
   if (release.fullSeason) {
-    return intl.formatMessage(
-      release.isPartialSeason
-        ? messages.releaseTypePartialPack
-        : messages.releaseTypePack
-    );
+    // Backend sets isPartialSeason on multi-episode releases, not full-season
+    // packs. Treat fullSeason as the pack signal and keep 2+ episode releases
+    // labeled as Multi-Episode.
+    return intl.formatMessage(messages.releaseTypePack);
   }
 
   const kind = getReleaseKind(release);
@@ -252,6 +241,12 @@ export const getRollbackReasonMessage = (
     case 'rollback_failed':
     case 'partial_rollback':
       return intl.formatMessage(messages.rollbackReasonRollbackFailed);
+    case 'arr_removal_failed':
+      return intl.formatMessage(messages.rollbackReasonArrRemovalFailed, {
+        serverName,
+      });
+    case 'request_deletion_failed':
+      return intl.formatMessage(messages.rollbackReasonRequestDeletionFailed);
     default:
       return intl.formatMessage(messages.rollbackReasonUnknown);
   }

@@ -72,7 +72,8 @@ export const canUseNewInteractiveSearch = ({
   is4k = false,
 }: InteractiveSearchPermissionParams): boolean => {
   return (
-    canUseInteractiveSearchEntry({ hasPermission, mediaType, is4k }) &&
+    hasPermission(Permission.REQUEST_ADVANCED) &&
+    hasPermission(getRequestPermissions(mediaType, is4k), { type: 'or' }) &&
     hasPermission(getAutoApprovePermissions(mediaType, is4k), { type: 'or' })
   );
 };

@@ -36,6 +36,7 @@ interface SeasonSectionProps {
   coverage: SeasonCoverageResult;
   errorsByReleaseId: InteractiveSearchGrabErrorMap;
   fillRemaining: boolean;
+  isRequested?: boolean;
   idPrefix: string;
 }
 
@@ -50,6 +51,7 @@ const SeasonSection = ({
   coverage,
   errorsByReleaseId,
   fillRemaining,
+  isRequested = false,
   idPrefix,
 }: SeasonSectionProps) => {
   const intl = useIntl();
@@ -65,7 +67,13 @@ const SeasonSection = ({
       : null;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-gray-700 bg-gray-800/40">
+    <div
+      className={`overflow-hidden rounded-lg border ${
+        isRequested
+          ? 'border-indigo-500/70 bg-indigo-500/10'
+          : 'border-gray-700 bg-gray-800/40'
+      }`}
+    >
       <button
         type="button"
         id={headerId}
@@ -86,6 +94,11 @@ const SeasonSection = ({
               episodeCount: season.episodeCount,
             })}
           </span>
+          {isRequested && (
+            <Badge badgeType="default">
+              {intl.formatMessage(messages.requestedSeasonBadge)}
+            </Badge>
+          )}
           {season.hasFile && (
             <Badge badgeType="warning">
               {intl.formatMessage(messages.existingFilesBadge)}

@@ -1,5 +1,6 @@
 import type {
   InteractiveSearchRelease,
+  InteractiveSearchRollbackResponse,
   InteractiveSearchSelection,
   InteractiveSearchTarget,
 } from '@server/interfaces/api/interactiveSearchInterfaces';
@@ -189,6 +190,49 @@ export const getSeasonScope = (
   return [...seasons].sort((a, b) => a.seasonNumber - b.seasonNumber);
 };
 
+export type ReleaseKind = 'pack' | 'single' | 'multi';
+
+export const getReleaseKind = (
+  release: InteractiveSearchRelease
+): ReleaseKind => {
+  if (release.fullSeason) {
+    return 'pack';
+  }
+
+  const episodeCount =
+    release.episodeNumbers?.length ?? release.episodeCount ?? 1;
+
+  return episodeCount > 1 ? 'multi' : 'single';
+};
+
+export const isPartialRollbackResponse = (
+  response: InteractiveSearchRollbackResponse
+): boolean => {
+  if (response.rolledBack) {
+    return false;
+  }
+
+  return (
+    response.deletedRequest !== response.removedFromArr ||
+    response.deletedRequest ||
+    response.removedFromArr ||
+    response.reason === 'arr_removal_failed' ||
+    response.reason === 'request_deletion_failed' ||
+    response.reason === 'rollback_failed' ||
+    response.reason === 'partial_rollback'
+  );
+};
+
+export const getActiveRequestedSeasonNumbers = (
+  target: InteractiveSearchTarget
+): number[] => {
+  if (target.mediaType !== 'tv') {
+    return [];
+  }
+
+  return uniqueSortedNumbers(target.requestedSeasons ?? []);
+};
+
 export const getUseProfileSeasonNumbers = (
   target: InteractiveSearchTarget,
   mode: InteractiveSearchMode
@@ -212,6 +256,43 @@ export const getUseProfileSeasonNumbers = (
       .filter((season) => season.seasonNumber !== 0 && season.episodeCount > 0)
       .map((season) => season.seasonNumber)
   );
+};
+
+export interface ReleaseSelectionReconciliation {
+  selectedReleases: InteractiveSearchRelease[];
+  removedReleases: InteractiveSearchRelease[];
+  removedReleaseIds: string[];
+}
+
+export const reconcileReleaseSelections = (
+  selectedReleases: InteractiveSearchRelease[],
+  availableReleases: InteractiveSearchRelease[]
+): ReleaseSelectionReconciliation => {
+  if (selectedReleases.length === 0) {
+    return {
+      selectedReleases: [],
+      removedReleases: [],
+      removedReleaseIds: [],
+    };
+  }
+
+  const availableIds = new Set(availableReleases.map((release) => release.id));
+  const keptReleases: InteractiveSearchRelease[] = [];
+  const removedReleases: InteractiveSearchRelease[] = [];
+
+  for (const release of selectedReleases) {
+    if (availableIds.has(release.id)) {
+      keptReleases.push(release);
+    } else {
+      removedReleases.push(release);
+    }
+  }
+
+  return {
+    selectedReleases: keptReleases,
+    removedReleases,
+    removedReleaseIds: removedReleases.map((release) => release.id),
+  };
 };
 
 export const validateMovieSelection = (

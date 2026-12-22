@@ -22,6 +22,8 @@ const messages = defineMessages('components.InteractiveSearch', {
   fourK: '4K',
   newFlowNotice:
     'This title was added to {serverName} unmonitored and will not search automatically.',
+  newFlowExistingTitleNotice:
+    'This title already existed in {serverName}. Its existing monitoring, profile, and root folder settings were preserved, and this flow did not add or modify the title. The request and title will be kept when you close.',
   searchingReleases: 'Searching releases — indexers may take a minute',
   searchFailedTitle: 'Could Not Load Releases',
   genericError: 'Something went wrong. Please try again.',
@@ -37,6 +39,14 @@ const messages = defineMessages('components.InteractiveSearch', {
   seasonNoReleases: 'No releases found for this season.',
   seasonSelectionSummary:
     '{selectedCount, plural, one {# release selected} other {# releases selected}}',
+  requestedSeasonBadge: 'Requested',
+  staleSelectionTitle: 'Selections Updated After Refresh',
+  staleSelectionRemovedMovie:
+    '{title} was unselected because it is no longer in the refreshed release list.',
+  staleSelectionRemovedSeason:
+    '{season}: {title} was unselected because it is no longer in the refreshed release list.',
+  staleSelectionRemovedToast:
+    'Removed stale selections that are no longer available: {details}',
   seasonMissingSummary:
     '{missingCount, plural, one {# episode missing} other {# episodes missing}}',
   noSeasons: 'No seasons are available for this search.',
@@ -126,9 +136,12 @@ const messages = defineMessages('components.InteractiveSearch', {
     'The release cache expired. Search again, then apply your selections again.',
   retryableHint: 'You can retry this selection.',
   grabFailedTitle: 'Some Selections Failed',
+  grabPartialTitle: 'Grab Completed with Issues',
   grabRequestFailedTitle: 'Could Not Grab Releases',
   grabFailedDescription:
     'Review the errors below. Failed selections remain selected so you can retry.',
+  grabPartialDescription:
+    'Review the issues below. Successful grabs were kept; failed selections remain selected so you can retry.',
   freezeErrorsTitle: 'Monitoring Update Errors',
   fillErrorsTitle: 'Gap Fill Errors',
   fillSeasonSummary:
@@ -168,6 +181,10 @@ const messages = defineMessages('components.InteractiveSearch', {
     'This title already existed in {serverName}, so no rollback was performed.',
   rollbackReasonRollbackFailed:
     'Seerr could not roll back the title. Some changes may still exist.',
+  rollbackReasonArrRemovalFailed:
+    'Seerr could not remove the title from {serverName}. Retry to finish cleanup.',
+  rollbackReasonRequestDeletionFailed:
+    'The title was removed, but Seerr could not delete the request. Retry to finish cleanup.',
   rollbackReasonUnknown: 'Seerr could not roll back the title, so it was kept.',
   rollbackPartialDescription:
     'The rollback only partly succeeded. Retry to finish cleanup, or close and review the title manually.',

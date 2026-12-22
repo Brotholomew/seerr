@@ -119,12 +119,41 @@ describe('canUseInteractiveSearchEntry', () => {
 });
 
 describe('canUseNewInteractiveSearch', () => {
-  it('requires entry eligibility first', () => {
+  it('requires REQUEST_ADVANCED and matching request permission', () => {
     assert.equal(canUseNew(Permission.AUTO_APPROVE_MOVIE, 'movie'), false);
     assert.equal(
       canUseNew(
         Permission.REQUEST_MOVIE | Permission.AUTO_APPROVE_MOVIE,
         'movie'
+      ),
+      false
+    );
+    assert.equal(
+      canUseNew(Permission.REQUEST_ADVANCED | Permission.AUTO_APPROVE, 'movie'),
+      false
+    );
+    assert.equal(
+      canUseNew(Permission.REQUEST_ADVANCED | Permission.AUTO_APPROVE, 'tv'),
+      false
+    );
+    assert.equal(
+      canUseNew(
+        Permission.REQUEST_ADVANCED | Permission.AUTO_APPROVE_MOVIE,
+        'movie'
+      ),
+      false
+    );
+    assert.equal(
+      canUseNew(Permission.REQUEST_ADVANCED | Permission.AUTO_APPROVE_TV, 'tv'),
+      false
+    );
+    assert.equal(
+      canUseNew(
+        Permission.REQUEST_ADVANCED |
+          Permission.REQUEST_MOVIE |
+          Permission.AUTO_APPROVE_4K_MOVIE,
+        'movie',
+        true
       ),
       false
     );
@@ -217,14 +246,43 @@ describe('canUseNewInteractiveSearch', () => {
     );
   });
 
-  it('allows MANAGE_REQUESTS and admins to use the new flow', () => {
+  it('does not grant new-flow request permission through MANAGE_REQUESTS alone', () => {
     const manager = Permission.REQUEST_ADVANCED | Permission.MANAGE_REQUESTS;
 
-    assert.equal(canUseNew(manager, 'movie'), true);
-    assert.equal(canUseNew(manager, 'tv'), true);
-    assert.equal(canUseNew(manager, 'movie', true), true);
-    assert.equal(canUseNew(manager, 'tv', true), true);
+    assert.equal(canEnter(manager, 'movie'), true);
+    assert.equal(canEnter(manager, 'tv'), true);
+    assert.equal(canUseNew(manager, 'movie'), false);
+    assert.equal(canUseNew(manager, 'tv'), false);
+    assert.equal(canUseNew(manager, 'movie', true), false);
+    assert.equal(canUseNew(manager, 'tv', true), false);
+  });
 
+  it('uses MANAGE_REQUESTS for auto-approval when request permission matches', () => {
+    const manager = Permission.REQUEST_ADVANCED | Permission.MANAGE_REQUESTS;
+
+    assert.equal(canUseNew(manager | Permission.REQUEST_MOVIE, 'movie'), true);
+    assert.equal(canUseNew(manager | Permission.REQUEST_MOVIE, 'tv'), false);
+    assert.equal(canUseNew(manager | Permission.REQUEST_TV, 'tv'), true);
+    assert.equal(canUseNew(manager | Permission.REQUEST_TV, 'movie'), false);
+    assert.equal(canUseNew(manager | Permission.REQUEST, 'movie'), true);
+    assert.equal(canUseNew(manager | Permission.REQUEST, 'tv'), true);
+    assert.equal(canUseNew(manager | Permission.REQUEST, 'movie', true), false);
+    assert.equal(
+      canUseNew(manager | Permission.REQUEST_4K_MOVIE, 'movie', true),
+      true
+    );
+    assert.equal(
+      canUseNew(manager | Permission.REQUEST_4K_TV, 'tv', true),
+      true
+    );
+    assert.equal(
+      canUseNew(manager | Permission.REQUEST_4K, 'movie', true),
+      true
+    );
+    assert.equal(canUseNew(manager | Permission.REQUEST_4K, 'tv', true), true);
+  });
+
+  it('allows admins to use the new flow', () => {
     assert.equal(canUseNew(Permission.ADMIN, 'movie'), true);
     assert.equal(canUseNew(Permission.ADMIN, 'tv'), true);
     assert.equal(canUseNew(Permission.ADMIN, 'movie', true), true);
