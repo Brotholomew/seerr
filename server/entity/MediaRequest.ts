@@ -49,8 +49,9 @@ export class DuplicateMediaRequestError extends Error {}
 export class NoSeasonsAvailableError extends Error {}
 export class BlocklistedMediaError extends Error {}
 
-type MediaRequestOptions = {
+export type MediaRequestOptions = {
   isAutoRequest?: boolean;
+  skipArrSync?: boolean;
 };
 
 @Entity()
@@ -389,6 +390,7 @@ export class MediaRequest {
         rootFolder: rootFolder,
         tags: tags,
         isAutoRequest: options.isAutoRequest ?? false,
+        skipArrSync: options.skipArrSync,
         ignoreQuota,
       });
 
@@ -529,6 +531,7 @@ export class MediaRequest {
             })
         ),
         isAutoRequest: options.isAutoRequest ?? false,
+        skipArrSync: options.skipArrSync,
         ignoreQuota,
       });
 
@@ -650,6 +653,12 @@ export class MediaRequest {
 
   @Column({ default: false })
   public ignoreQuota: boolean;
+
+  /**
+   * Transient, non-persisted flag used during interactive request creation so
+   * subscribers skip automatic Radarr/Sonarr synchronization.
+   */
+  public skipArrSync?: boolean;
 
   constructor(init?: Partial<MediaRequest>) {
     Object.assign(this, init);

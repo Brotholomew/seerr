@@ -18,6 +18,7 @@ import Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
+import { isInteractiveRequest } from '@server/lib/interactiveSearch/registry';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import {
   isAnimeMedia,
@@ -36,6 +37,10 @@ import type {
   UpdateEvent,
 } from 'typeorm';
 import { EventSubscriber, Not } from 'typeorm';
+
+function shouldSkipArrSync(entity: MediaRequest): boolean {
+  return entity.skipArrSync === true || isInteractiveRequest(entity.id);
+}
 
 const sanitizeDisplayName = (displayName: string): string => {
   return displayName
@@ -1155,21 +1160,23 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
     }
 
     let alreadyNotified = false;
-    try {
-      alreadyNotified = await this.sendToRadarr(
-        event.entity as MediaRequest,
-        event.manager
-      );
-      alreadyNotified ||= await this.sendToSonarr(
-        event.entity as MediaRequest,
-        event.manager
-      );
-    } catch (e) {
-      logger.error('Error while sending to *arr in afterUpdate subscriber', {
-        label: 'Media Request',
-        requestId: (event.entity as MediaRequest).id,
-        errorMessage: e instanceof Error ? e.message : String(e),
-      });
+    if (!shouldSkipArrSync(event.entity as MediaRequest)) {
+      try {
+        alreadyNotified = await this.sendToRadarr(
+          event.entity as MediaRequest,
+          event.manager
+        );
+        alreadyNotified ||= await this.sendToSonarr(
+          event.entity as MediaRequest,
+          event.manager
+        );
+      } catch (e) {
+        logger.error('Error while sending to *arr in afterUpdate subscriber', {
+          label: 'Media Request',
+          requestId: (event.entity as MediaRequest).id,
+          errorMessage: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
 
     try {
@@ -1205,15 +1212,17 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       return;
     }
 
-    try {
-      await this.sendToRadarr(event.entity as MediaRequest, event.manager);
-      await this.sendToSonarr(event.entity as MediaRequest, event.manager);
-    } catch (e) {
-      logger.error('Error while sending to *arr in afterInsert subscriber', {
-        label: 'Media Request',
-        requestId: (event.entity as MediaRequest).id,
-        errorMessage: e instanceof Error ? e.message : String(e),
-      });
+    if (!shouldSkipArrSync(event.entity as MediaRequest)) {
+      try {
+        await this.sendToRadarr(event.entity as MediaRequest, event.manager);
+        await this.sendToSonarr(event.entity as MediaRequest, event.manager);
+      } catch (e) {
+        logger.error('Error while sending to *arr in afterInsert subscriber', {
+          label: 'Media Request',
+          requestId: (event.entity as MediaRequest).id,
+          errorMessage: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
 
     try {
