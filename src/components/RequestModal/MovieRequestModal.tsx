@@ -9,6 +9,7 @@ import { useUser } from '@app/hooks/useUser';
 import globalMessages from '@app/i18n/globalMessages';
 import defineMessages from '@app/utils/defineMessages';
 import { canUseNewInteractiveSearch } from '@app/utils/interactiveSearchPermissions';
+import { TransitionChild } from '@headlessui/react';
 import { MediaStatus } from '@server/constants/media';
 import type { MediaRequest } from '@server/entity/MediaRequest';
 import type { NonFunctionProperties } from '@server/interfaces/api/common';
@@ -509,15 +510,17 @@ const MovieRequestModal = ({
 
   if (interactiveSession) {
     return (
-      <InteractiveSearchModal
-        mode="new"
-        sessionId={interactiveSession.sessionId}
-        target={interactiveSession.target}
-        onBack={handleInteractiveBack}
-        onClose={handleInteractiveClose}
-        onComplete={handleInteractiveComplete}
-        onDataChanged={handleInteractiveDataChanged}
-      />
+      <TransitionChild as="div" className="hidden" aria-hidden="true">
+        <InteractiveSearchModal
+          mode="new"
+          sessionId={interactiveSession.sessionId}
+          target={interactiveSession.target}
+          onBack={handleInteractiveBack}
+          onClose={handleInteractiveClose}
+          onComplete={handleInteractiveComplete}
+          onDataChanged={handleInteractiveDataChanged}
+        />
+      </TransitionChild>
     );
   }
 
