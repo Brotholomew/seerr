@@ -39,6 +39,7 @@ import type {
 import {
   clearAllInteractiveRequests,
   isInteractiveRequest,
+  markInteractiveRequest,
 } from '@server/lib/interactiveSearch/registry';
 import {
   clearAllSessions,
@@ -953,6 +954,7 @@ describe('interactive search permissions and request creation', () => {
     assert.equal(callCount(sonarrCalls, 'addSeriesUnmonitored'), 0);
     assert.equal(callCount(sonarrCalls, 'setSeriesMonitored'), 0);
     assert.equal(callCount(sonarrCalls, 'setSeasonsMonitored'), 0);
+    assert.equal(callCount(sonarrCalls, 'removeSeriesById'), 0);
   });
 
   it('rolls back the request when adding to Radarr or Sonarr fails', async () => {
@@ -972,6 +974,7 @@ describe('interactive search permissions and request creation', () => {
     assert.equal(res.body.code, 'arr_unreachable');
     assert.equal(await getRepository(MediaRequest).count(), 0);
     assert.equal(interactiveSearchSessionStore.size, 0);
+    assert.equal(callCount(radarrCalls, 'removeMovieById'), 0);
     assert.ok(!JSON.stringify(res.body).includes('test-key'));
 
     configureSonarr();
@@ -986,6 +989,151 @@ describe('interactive search permissions and request creation', () => {
     });
     assert.equal(tvRes.status, 409);
     assert.equal(tvRes.body.code, 'arr_conflict');
+    assert.equal(await getRepository(MediaRequest).count(), 0);
+    assert.equal(callCount(sonarrCalls, 'removeSeriesById'), 0);
+  });
+
+  it('removes a created Radarr movie when linking the media fails', async () => {
+    configureRadarr();
+    await setPermissions('demo@seerr.dev', advancedMoviePermissions);
+    const agent = await loginAs('demo@seerr.dev');
+    const mediaRepo = getRepository(Media);
+    const originalSave = mediaRepo.save.bind(mediaRepo);
+    let saveCount = 0;
+    mock.method(
+      mediaRepo,
+      'save',
+      async (...args: unknown[]): Promise<unknown> => {
+        saveCount += 1;
+        if (saveCount === 2) {
+          throw new Error('link failed');
+        }
+        return originalSave(...(args as Parameters<typeof mediaRepo.save>));
+      }
+    );
+
+    const res = await agent
+      .post('/interactiveSearch/request')
+      .send({ mediaType: 'movie', mediaId: 603 });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'arr_conflict');
+    assert.equal(callCount(radarrCalls, 'addMovieUnmonitored'), 1);
+    assert.equal(callCount(radarrCalls, 'removeMovieById'), 1);
+    assert.deepStrictEqual(radarrCalls.removeMovieById[0], [
+      42,
+      { deleteFiles: false, addImportExclusion: false },
+    ]);
+    assert.equal(await getRepository(MediaRequest).count(), 0);
+    assert.equal(interactiveSearchSessionStore.size, 0);
+  });
+
+  it('removes a created Sonarr series when the add reports missing seasons after creating it', async () => {
+    configureSonarr();
+    await setPermissions('demo@seerr.dev', advancedTvPermissions);
+    sonarrImpl.addSeriesUnmonitored = async () => {
+      throw new SonarrMissingSeasonsError([2], 'Test Show', {
+        id: 9,
+        title: 'Test Show',
+        titleSlug: 'test-show',
+        tvdbId: 550,
+        seasons: [],
+      } as unknown as SonarrSeries);
+    };
+    const agent = await loginAs('demo@seerr.dev');
+
+    const res = await agent.post('/interactiveSearch/request').send({
+      mediaType: 'tv',
+      mediaId: 1399,
+      seasons: [1, 2],
+    });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'arr_conflict');
+    assert.equal(callCount(sonarrCalls, 'addSeriesUnmonitored'), 1);
+    assert.equal(callCount(sonarrCalls, 'removeSeriesById'), 1);
+    assert.deepStrictEqual(sonarrCalls.removeSeriesById[0], [
+      9,
+      { deleteFiles: false, addImportExclusion: false },
+    ]);
+    assert.equal(await getRepository(MediaRequest).count(), 0);
+    assert.equal(interactiveSearchSessionStore.size, 0);
+  });
+
+  it('removes a created Sonarr series when linking the media fails', async () => {
+    configureSonarr();
+    await setPermissions('demo@seerr.dev', advancedTvPermissions);
+    const agent = await loginAs('demo@seerr.dev');
+    const mediaRepo = getRepository(Media);
+    const originalSave = mediaRepo.save.bind(mediaRepo);
+    let saveCount = 0;
+    mock.method(
+      mediaRepo,
+      'save',
+      async (...args: unknown[]): Promise<unknown> => {
+        saveCount += 1;
+        if (saveCount === 2) {
+          throw new Error('link failed');
+        }
+        return originalSave(...(args as Parameters<typeof mediaRepo.save>));
+      }
+    );
+
+    const res = await agent.post('/interactiveSearch/request').send({
+      mediaType: 'tv',
+      mediaId: 1399,
+      seasons: [1],
+    });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'arr_conflict');
+    assert.equal(callCount(sonarrCalls, 'addSeriesUnmonitored'), 1);
+    assert.equal(callCount(sonarrCalls, 'removeSeriesById'), 1);
+    assert.deepStrictEqual(sonarrCalls.removeSeriesById[0], [
+      9,
+      { deleteFiles: false, addImportExclusion: false },
+    ]);
+    assert.equal(await getRepository(MediaRequest).count(), 0);
+    assert.equal(interactiveSearchSessionStore.size, 0);
+  });
+
+  it('does not remove a pre-existing Sonarr series when linking fails', async () => {
+    configureSonarr();
+    sonarrImpl.getSeriesByTvdbId = async () =>
+      ({
+        id: 9,
+        title: 'Existing Show',
+        titleSlug: 'existing-show',
+        tvdbId: 550,
+        monitored: true,
+        tags: [],
+        seasons: [
+          { seasonNumber: 1, monitored: true, statistics: { episodeCount: 4 } },
+        ],
+      }) as unknown as SonarrSeries;
+    await setPermissions('demo@seerr.dev', advancedTvPermissions);
+    const agent = await loginAs('demo@seerr.dev');
+    const mediaRepo = getRepository(Media);
+    const originalSave = mediaRepo.save.bind(mediaRepo);
+    let saveCount = 0;
+    mock.method(
+      mediaRepo,
+      'save',
+      async (...args: unknown[]): Promise<unknown> => {
+        saveCount += 1;
+        if (saveCount === 2) {
+          throw new Error('link failed');
+        }
+        return originalSave(...(args as Parameters<typeof mediaRepo.save>));
+      }
+    );
+
+    const res = await agent.post('/interactiveSearch/request').send({
+      mediaType: 'tv',
+      mediaId: 1399,
+      seasons: [1],
+    });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'arr_conflict');
+    assert.equal(callCount(sonarrCalls, 'addSeriesUnmonitored'), 0);
+    assert.equal(callCount(sonarrCalls, 'removeSeriesById'), 0);
     assert.equal(await getRepository(MediaRequest).count(), 0);
   });
 });
@@ -1320,6 +1468,30 @@ describe('interactive search release listing', () => {
     assert.equal(callCount(radarrCalls, 'getReleases'), 2);
   });
 
+  it('treats releases with a missing approved flag as rejected', async () => {
+    configureRadarr();
+    const raw: Record<string, unknown> = {
+      ...(radarrReleases[0] as unknown as Record<string, unknown>),
+      guid: 'missing-approved',
+      title: 'Test Movie 2026 1080p BluRay x264-NOAPPROVED',
+      rejected: false,
+      temporarilyRejected: false,
+      downloadRejected: false,
+    };
+    delete raw.approved;
+    radarrImpl.getReleases = async () => [raw] as unknown as RadarrRelease[];
+    const demo = await setPermissions(
+      'demo@seerr.dev',
+      Permission.REQUEST | Permission.REQUEST_ADVANCED
+    );
+    const session = seedSession({ userId: demo.id, mode: 'existing' });
+    const agent = await loginAs('demo@seerr.dev');
+
+    const body = await searchMovieReleases(agent, session.id);
+    assert.equal(body.releases.length, 1);
+    assert.equal(body.releases[0].rejected, true);
+  });
+
   it('normalizes TV releases and returns sorted episode metadata', async () => {
     configureSonarr();
     const episodes = fakeEpisodes(9, [1, 2]);
@@ -1560,12 +1732,14 @@ describe('interactive search release listing', () => {
       });
     assert.equal(grabRes.status, 200, JSON.stringify(grabRes.body));
     const grab = grabRes.body as InteractiveSearchGrabResponse;
-    assert.equal(grab.status, 'success');
+    assert.equal(grab.status, 'partial');
+    assert.match(grab.message, /follow-up actions failed/i);
     assert.equal(grab.fillRemaining.requested, true);
     assert.equal(grab.fillRemaining.seasons.length, 1);
     assert.equal(grab.fillRemaining.seasons[0].searchTriggered, false);
     assert.match(grab.fillRemaining.seasons[0].error ?? '', /truncated/i);
     assert.equal(callCount(sonarrCalls, 'searchEpisodes'), 0);
+    assert.ok(interactiveSearchSessionStore.getSession(session.id));
   });
 
   it('maps arr timeout, auth, unreachable and generic errors without leaking credentials', async () => {
@@ -1671,6 +1845,32 @@ describe('interactive search release listing', () => {
     );
     assert.equal(expired.status, 404);
     assert.equal(expired.body.code, 'session_expired');
+  });
+
+  it('clears the request registry when an expired session is removed', async () => {
+    configureRadarr();
+    radarrImpl.getReleases = async () => radarrReleases;
+    const demo = await setPermissions(
+      'demo@seerr.dev',
+      Permission.REQUEST | Permission.REQUEST_ADVANCED
+    );
+    const session = seedSession({
+      userId: demo.id,
+      mode: 'new',
+      requestId: 140,
+    });
+    markInteractiveRequest(140);
+    assert.equal(isInteractiveRequest(140), true);
+    session.expiresAt = Date.now() - 1;
+    const agent = await loginAs('demo@seerr.dev');
+
+    const res = await agent.get(
+      `/interactiveSearch/session/${session.id}/releases`
+    );
+    assert.equal(res.status, 404);
+    assert.equal(res.body.code, 'session_expired');
+    assert.equal(isInteractiveRequest(140), false);
+    assert.equal(interactiveSearchSessionStore.size, 0);
   });
 });
 
@@ -2021,6 +2221,78 @@ describe('interactive search grabbing', () => {
     });
   });
 
+  it('returns partial and keeps the session when freeze or fill follow-up fails', async () => {
+    configureRadarr();
+    radarrImpl.getReleases = async () => radarrReleases;
+    radarrImpl.setMovieMonitored = async () => {
+      throw new ArrApiError('arr_unreachable', 'unreachable');
+    };
+    const demo = await setPermissions(
+      'demo@seerr.dev',
+      Permission.REQUEST | Permission.REQUEST_ADVANCED
+    );
+    const movieSession = seedSession({
+      userId: demo.id,
+      mode: 'new',
+      requestId: 130,
+    });
+    markInteractiveRequest(130);
+    const agent = await loginAs('demo@seerr.dev');
+    const movieReleases = await searchMovieReleases(agent, movieSession.id);
+
+    const movieRes = await agent
+      .post(`/interactiveSearch/session/${movieSession.id}/grab`)
+      .send({ selections: [{ releaseId: movieReleases.releases[0].id }] });
+    assert.equal(movieRes.status, 200, JSON.stringify(movieRes.body));
+    const movieBody = movieRes.body as InteractiveSearchGrabResponse;
+    assert.equal(movieBody.status, 'partial');
+    assert.equal(movieBody.results[0].success, true);
+    assert.equal(movieBody.freeze.errors.length, 1);
+    assert.match(movieBody.message, /follow-up actions failed/i);
+    assert.ok(await interactiveSearchSessionStore.getSession(movieSession.id));
+    assert.equal(isInteractiveRequest(130), true);
+
+    configureSonarr();
+    sonarrImpl.getEpisodes = async (seriesId) =>
+      fakeEpisodes(seriesId as number, [1]);
+    sonarrImpl.getReleases = async () => sonarrReleases;
+    sonarrImpl.searchEpisodes = async () => {
+      throw new ArrApiError('arr_unreachable', 'unreachable');
+    };
+    const tvSession = seedSession({
+      userId: demo.id,
+      mode: 'new',
+      mediaType: MediaType.TV,
+      requestedSeasons: [1],
+      requestId: 131,
+    });
+    markInteractiveRequest(131);
+    const tvReleases = await searchTvReleases(agent, tvSession.id, 1);
+    const single = tvReleases.releases.find(
+      (release) => !release.fullSeason && release.episodeCount === 1
+    )!;
+
+    const tvRes = await agent
+      .post(`/interactiveSearch/session/${tvSession.id}/grab`)
+      .send({
+        selections: [{ releaseId: single.id, seasonNumber: 1 }],
+        fillRemaining: true,
+      });
+    assert.equal(tvRes.status, 200, JSON.stringify(tvRes.body));
+    const tvBody = tvRes.body as InteractiveSearchGrabResponse;
+    assert.equal(tvBody.status, 'partial');
+    assert.equal(tvBody.results[0].success, true);
+    assert.deepStrictEqual(tvBody.freeze.errors, []);
+    assert.equal(tvBody.fillRemaining.seasons[0].searchTriggered, false);
+    assert.match(
+      tvBody.fillRemaining.seasons[0].error ?? '',
+      /fill remaining/i
+    );
+    assert.match(tvBody.message, /follow-up actions failed/i);
+    assert.ok(await interactiveSearchSessionStore.getSession(tvSession.id));
+    assert.equal(isInteractiveRequest(131), true);
+  });
+
   it('keeps partial failures selected, freezes only successful picks, and skips fill for that season', async () => {
     configureSonarr();
     sonarrImpl.getEpisodes = async (seriesId) =>
@@ -2218,6 +2490,8 @@ describe('interactive search use profile settings', () => {
         { seasonNumber: 2, episodeCount: 4, monitored: true },
       ],
     });
+    interactiveSearchSessionStore.recordFrozenEpisodes(session, 1, [1, 2]);
+    interactiveSearchSessionStore.recordFrozenEpisodes(session, 2, [3]);
     const agent = await loginAs('demo@seerr.dev');
 
     const res = await agent
@@ -2229,7 +2503,7 @@ describe('interactive search use profile settings', () => {
     assert.deepStrictEqual(body.monitored, {
       movie: false,
       seasons: [1],
-      episodes: [1, 2, 3, 4],
+      episodes: [1, 2],
     });
     assert.deepStrictEqual(body.searches, {
       movie: null,
@@ -2239,7 +2513,7 @@ describe('interactive search use profile settings', () => {
     assert.deepStrictEqual(sonarrCalls.setSeriesMonitored[0], [9, true]);
     assert.deepStrictEqual(sonarrCalls.setSeasonsMonitored[0], [9, [1], true]);
     assert.deepStrictEqual(sonarrCalls.setEpisodesMonitored[0], [
-      [101, 102, 103, 104],
+      [101, 102],
       true,
     ]);
     assert.deepStrictEqual(sonarrCalls.searchSeason, [[9, 1]]);
@@ -2247,6 +2521,35 @@ describe('interactive search use profile settings', () => {
       interactiveSearchSessionStore.getSession(session.id),
       undefined
     );
+  });
+
+  it('leaves pre-existing unmonitored episodes untouched when none were frozen', async () => {
+    configureSonarr();
+    const episodes = fakeEpisodes(9, [1]);
+    sonarrImpl.getEpisodes = async () => episodes;
+    const demo = await setPermissions(
+      'demo@seerr.dev',
+      Permission.REQUEST | Permission.REQUEST_ADVANCED
+    );
+    const session = seedSession({
+      userId: demo.id,
+      mode: 'existing',
+      mediaType: MediaType.TV,
+      seasons: [{ seasonNumber: 1, episodeCount: 4, monitored: false }],
+      requestedSeasons: [1],
+    });
+    const agent = await loginAs('demo@seerr.dev');
+
+    const res = await agent
+      .post(`/interactiveSearch/session/${session.id}/use-profile-settings`)
+      .send({ seasons: [1] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const body = res.body as InteractiveSearchUseProfileResponse;
+    assert.equal(body.success, true);
+    assert.deepStrictEqual(body.monitored.seasons, [1]);
+    assert.deepStrictEqual(body.monitored.episodes, []);
+    assert.equal(callCount(sonarrCalls, 'setEpisodesMonitored'), 0);
+    assert.deepStrictEqual(sonarrCalls.setSeasonsMonitored[0], [9, [1], true]);
   });
 
   it('uses all non-special seasons for existing TV defaults, validates overrides, and reports partial search failures', async () => {

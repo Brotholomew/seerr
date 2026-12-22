@@ -5,6 +5,7 @@ import type {
   InteractiveSearchTarget,
 } from '@server/interfaces/api/interactiveSearchInterfaces';
 import { randomBytes } from 'crypto';
+import { clearInteractiveRequest } from './registry';
 
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 export const RELEASE_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -226,6 +227,9 @@ export class InteractiveSearchSessionStore {
     session.rawReleases.clear();
     session.truncatedScopes.clear();
     session.frozenEpisodes.clear();
+    if (session.requestId != null) {
+      clearInteractiveRequest(session.requestId);
+    }
     this.sessions.delete(sessionId);
     return true;
   }

@@ -7,6 +7,11 @@ import type {
   InteractiveSearchTarget,
 } from '@server/interfaces/api/interactiveSearchInterfaces';
 import {
+  clearAllInteractiveRequests,
+  isInteractiveRequest,
+  markInteractiveRequest,
+} from './registry';
+import {
   InteractiveSearchSessionStore,
   MAX_RELEASES_PER_RESPONSE,
 } from './sessionStore';
@@ -312,5 +317,81 @@ describe('InteractiveSearchSessionStore', () => {
     store.clearAllSessions();
     assert.equal(store.size, 0);
     assert.equal(store.getSession(session.id), undefined);
+  });
+
+  it('clears the request registry when sessions are deleted, expired, pruned, or evicted', () => {
+    clearAllInteractiveRequests();
+
+    // Explicit delete.
+    const deleteStore = new InteractiveSearchSessionStore();
+    const deletedSession = deleteStore.createSession({
+      userId: 1,
+      mode: 'new',
+      target: target(),
+      requestId: 101,
+    });
+    markInteractiveRequest(101);
+    assert.equal(deleteStore.deleteSession(deletedSession.id), true);
+    assert.equal(isInteractiveRequest(101), false);
+
+    // Expired lookup.
+    let now = 1_000;
+    const expiryStore = new InteractiveSearchSessionStore({
+      sessionTtlMs: 100,
+      now: () => now,
+    });
+    const expiredSession = expiryStore.createSession({
+      userId: 1,
+      mode: 'new',
+      target: target(),
+      requestId: 102,
+    });
+    markInteractiveRequest(102);
+    now += 100;
+    assert.equal(expiryStore.getSession(expiredSession.id), undefined);
+    assert.equal(isInteractiveRequest(102), false);
+
+    // Explicit prune (abandoned session).
+    const pruneStore = new InteractiveSearchSessionStore({
+      sessionTtlMs: 100,
+      now: () => now,
+    });
+    pruneStore.createSession({
+      userId: 1,
+      mode: 'new',
+      target: target(),
+      requestId: 103,
+    });
+    markInteractiveRequest(103);
+    now += 100;
+    assert.equal(pruneStore.pruneSessions(), 1);
+    assert.equal(isInteractiveRequest(103), false);
+
+    // Capacity eviction.
+    const evictionStore = new InteractiveSearchSessionStore({
+      maxSessions: 1,
+      now: () => now,
+    });
+    evictionStore.createSession({
+      userId: 1,
+      mode: 'new',
+      target: target(),
+      requestId: 104,
+    });
+    markInteractiveRequest(104);
+    evictionStore.createSession({
+      userId: 1,
+      mode: 'new',
+      target: target(),
+      requestId: 105,
+    });
+    markInteractiveRequest(105);
+    assert.equal(isInteractiveRequest(104), false);
+    assert.equal(isInteractiveRequest(105), true);
+
+    // clearAllSessions also clears registry entries.
+    evictionStore.clearAllSessions();
+    assert.equal(isInteractiveRequest(105), false);
+    clearAllInteractiveRequests();
   });
 });

@@ -590,7 +590,7 @@ const normalizeRelease = (
 
   const rejected =
     Boolean(raw.rejected) ||
-    raw.approved === false ||
+    raw.approved !== true ||
     Boolean(raw.temporarilyRejected) ||
     Boolean(raw.downloadRejected);
 
@@ -1452,6 +1452,8 @@ export const createInteractiveRequest = async (
 
       markInteractiveRequest(request.id);
 
+      let createdArrItemCleanup: (() => Promise<void>) | null = null;
+
       try {
         const services = servicesFor(body.mediaType);
         const { service, fellBack } = resolveService(
@@ -1581,6 +1583,12 @@ export const createInteractiveRequest = async (
             createdArrItem = true;
             arrItemId = addedMovie.id;
             arrSlug = addedMovie.titleSlug;
+            createdArrItemCleanup = async () => {
+              await radarr.removeMovieById(addedMovie.id, {
+                deleteFiles: false,
+                addImportExclusion: false,
+              });
+            };
             target = {
               mediaType: MediaType.MOVIE,
               tmdbId: tmdbMedia.id,
@@ -1700,8 +1708,31 @@ export const createInteractiveRequest = async (
               monitored: false,
               searchNow: false,
             };
-            const addedSeries =
-              await sonarr.addSeriesUnmonitored(seriesOptions);
+            let addedSeries: SonarrSeries;
+            try {
+              addedSeries = await sonarr.addSeriesUnmonitored(seriesOptions);
+            } catch (error) {
+              // addSeriesUnmonitored returns pre-existing series without
+              // throwing, so a missing-seasons error carrying an ID means the
+              // series was created by this call and must be rolled back.
+              if (error instanceof SonarrMissingSeasonsError) {
+                const createdSeries = error.series;
+                if (
+                  createdSeries &&
+                  typeof createdSeries.id === 'number' &&
+                  createdSeries.id > 0
+                ) {
+                  const createdSeriesId = createdSeries.id;
+                  createdArrItemCleanup = async () => {
+                    await sonarr.removeSeriesById(createdSeriesId, {
+                      deleteFiles: false,
+                      addImportExclusion: false,
+                    });
+                  };
+                }
+              }
+              throw error;
+            }
             if (!addedSeries?.id) {
               throw new InteractiveSearchServiceError(
                 409,
@@ -1710,6 +1741,17 @@ export const createInteractiveRequest = async (
               );
             }
 
+            const createdSeriesId = addedSeries.id;
+            createdArrItem = true;
+            arrItemId = createdSeriesId;
+            arrSlug = addedSeries.titleSlug;
+            createdArrItemCleanup = async () => {
+              await sonarr.removeSeriesById(createdSeriesId, {
+                deleteFiles: false,
+                addImportExclusion: false,
+              });
+            };
+
             let episodes: EpisodeResult[] = [];
             try {
               episodes = await sonarr.getEpisodes(addedSeries.id);
@@ -1717,9 +1759,6 @@ export const createInteractiveRequest = async (
               episodes = [];
             }
 
-            createdArrItem = true;
-            arrItemId = addedSeries.id;
-            arrSlug = addedSeries.titleSlug;
             target = {
               mediaType: MediaType.TV,
               tmdbId: tmdbMedia.id,
@@ -1789,6 +1828,21 @@ export const createInteractiveRequest = async (
           target,
         };
       } catch (error) {
+        if (createdArrItemCleanup) {
+          try {
+            await createdArrItemCleanup();
+          } catch (cleanupError) {
+            logger.error('Failed to roll back created interactive arr title', {
+              label: 'Interactive Search',
+              mediaType: body.mediaType,
+              tmdbId: body.mediaId,
+              errorName:
+                cleanupError instanceof Error
+                  ? cleanupError.name
+                  : 'UnknownError',
+            });
+          }
+        }
         await removeCreatedRequest(request);
         if (error instanceof InteractiveSearchServiceError) {
           throw error;
@@ -2724,18 +2778,24 @@ export const grabSelections = async (
     }
 
     const successCount = results.filter((result) => result.success).length;
+    const allGrabsSucceeded = successCount === results.length;
+    const hasFollowUpErrors =
+      freeze.errors.length > 0 ||
+      fillRemaining.seasons.some((season) => Boolean(season.error));
     const status =
-      successCount === results.length
-        ? 'success'
-        : successCount === 0
-          ? 'failed'
-          : 'partial';
+      successCount === 0
+        ? 'failed'
+        : !allGrabsSucceeded || hasFollowUpErrors
+          ? 'partial'
+          : 'success';
     const message =
       status === 'success'
         ? 'Selections grabbed.'
-        : status === 'partial'
-          ? 'Some selections could not be grabbed. Your selections are kept for retry.'
-          : 'No selections could be grabbed. Your selections are kept for retry.';
+        : status === 'failed'
+          ? 'No selections could be grabbed. Your selections are kept for retry.'
+          : allGrabsSucceeded
+            ? 'Selections grabbed, but some follow-up actions failed. Your selections are kept for retry.'
+            : 'Some selections could not be grabbed. Your selections are kept for retry.';
 
     const response: InteractiveSearchGrabResponse = {
       status,
@@ -2919,11 +2979,22 @@ export const useProfileSettings = async (
       );
     }
 
-    const selectedSeasonSet = new Set(selectedSeasons);
-    const episodesToRestore = episodes.filter(
-      (episode) =>
-        selectedSeasonSet.has(episode.seasonNumber) && !episode.monitored
-    );
+    const frozenEpisodeNumbersBySeason = new Map<number, Set<number>>();
+    for (const seasonNumber of selectedSeasons) {
+      const frozenEpisodes = interactiveSearchSessionStore.getFrozenEpisodes(
+        session,
+        seasonNumber
+      );
+      if (frozenEpisodes.length > 0) {
+        frozenEpisodeNumbersBySeason.set(seasonNumber, new Set(frozenEpisodes));
+      }
+    }
+    const episodesToRestore = episodes.filter((episode) => {
+      const frozenEpisodes = frozenEpisodeNumbersBySeason.get(
+        episode.seasonNumber
+      );
+      return Boolean(frozenEpisodes?.has(episode.episodeNumber));
+    });
 
     if (episodesToRestore.length > 0) {
       try {
