@@ -22,6 +22,8 @@ tags:
     description: Endpoints related to search and discovery.
   - name: request
     description: Endpoints related to request management.
+  - name: interactiveSearch
+    description: Endpoints for manually searching and grabbing Radarr and Sonarr releases.
   - name: movies
     description: Endpoints related to retrieving movies and their details.
   - name: tv
@@ -2163,6 +2165,658 @@ components:
             - certification: 'PG'
               meaning: 'Some material may not be suitable for children under 10.'
               order: 2
+
+    InteractiveSearchErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Release list expired; search again.
+        code:
+          type: string
+          description: Stable machine-readable error code.
+          example: session_expired
+      required:
+        - message
+        - code
+    InteractiveSearchCreateRequest:
+      type: object
+      properties:
+        mediaType:
+          type: string
+          enum:
+            - movie
+            - tv
+          example: movie
+        mediaId:
+          type: number
+          description: TMDB ID of the movie or series.
+          example: 603
+        tvdbId:
+          type: number
+          description: TheTVDB ID of the series. Required for TV sessions when it cannot be resolved from TMDB.
+          example: 12345
+        seasons:
+          type: array
+          items:
+            type: number
+            minimum: 0
+          description: Season numbers to request for a TV series.
+          example:
+            - 1
+            - 2
+        is4k:
+          type: boolean
+          default: false
+          example: false
+        serverId:
+          type: number
+          example: 0
+        profileId:
+          type: number
+          example: 3
+        profileName:
+          type: string
+          example: HD-1080p
+        rootFolder:
+          type: string
+          example: /movies
+        languageProfileId:
+          type: number
+          example: 1
+        userId:
+          type: number
+          description: Request on behalf of another user. Requires permission to manage requests or users.
+          example: 7
+        tags:
+          type: array
+          items:
+            type: number
+          example:
+            - 4
+        ignoreQuota:
+          type: boolean
+          default: false
+          description: If true, this request will not count against the user's quota. Requires MANAGE_REQUESTS permission.
+          example: false
+      required:
+        - mediaType
+        - mediaId
+    InteractiveSearchSeasonTarget:
+      type: object
+      properties:
+        seasonNumber:
+          type: number
+          example: 1
+        episodeCount:
+          type: number
+          example: 10
+        monitored:
+          type: boolean
+          example: false
+        hasFile:
+          type: boolean
+          example: false
+      required:
+        - seasonNumber
+        - episodeCount
+        - monitored
+    InteractiveSearchTarget:
+      type: object
+      properties:
+        mediaType:
+          type: string
+          enum:
+            - movie
+            - tv
+          example: movie
+        tmdbId:
+          type: number
+          example: 603
+        tvdbId:
+          type: number
+          nullable: true
+          example: null
+        title:
+          type: string
+          example: The Matrix
+        is4k:
+          type: boolean
+          example: false
+        serverId:
+          type: number
+          example: 0
+        serverName:
+          type: string
+          example: Radarr
+        arrType:
+          type: string
+          enum:
+            - radarr
+            - sonarr
+          example: radarr
+        arrItemId:
+          type: number
+          description: Internal Radarr movie ID or Sonarr series ID.
+          example: 42
+        createdByFlow:
+          type: boolean
+          description: True when the title was added to Radarr or Sonarr by this interactive search flow.
+          example: true
+        canRollback:
+          type: boolean
+          example: true
+        rollbackBlockReason:
+          type: string
+          nullable: true
+          example: null
+        requestedSeasons:
+          type: array
+          nullable: true
+          items:
+            type: number
+          example: null
+        seasons:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/InteractiveSearchSeasonTarget'
+        hasFile:
+          type: boolean
+          description: Whether the movie has a file in Radarr. For series, season entries report per-season file state.
+          example: false
+      required:
+        - mediaType
+        - tmdbId
+        - tvdbId
+        - title
+        - is4k
+        - serverId
+        - serverName
+        - arrType
+        - arrItemId
+        - createdByFlow
+        - canRollback
+        - rollbackBlockReason
+        - requestedSeasons
+        - seasons
+    InteractiveSearchCreateResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          example: opaque-random-id
+        request:
+          $ref: '#/components/schemas/MediaRequest'
+        target:
+          $ref: '#/components/schemas/InteractiveSearchTarget'
+      required:
+        - sessionId
+        - request
+        - target
+    InteractiveSearchTargetResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          example: opaque-random-id
+        target:
+          $ref: '#/components/schemas/InteractiveSearchTarget'
+      required:
+        - sessionId
+        - target
+    InteractiveSearchQuality:
+      type: object
+      properties:
+        name:
+          type: string
+          example: WEBDL-1080p
+        resolution:
+          type: number
+          example: 1080
+        source:
+          type: string
+          example: WEB-DL
+      required:
+        - name
+        - resolution
+        - source
+    InteractiveSearchLanguage:
+      type: object
+      properties:
+        id:
+          type: number
+          example: 1
+        name:
+          type: string
+          example: English
+      required:
+        - id
+        - name
+    InteractiveSearchRelease:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Opaque server-side release ID used when grabbing.
+          example: opaque-stable-release-id
+        title:
+          type: string
+          example: Show.S01E01.1080p.WEB-DL
+        quality:
+          $ref: '#/components/schemas/InteractiveSearchQuality'
+        languages:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchLanguage'
+        size:
+          type: number
+          description: Release size in bytes.
+          example: 1234567890
+        ageHours:
+          type: number
+          example: 12.5
+        releaseGroup:
+          type: string
+          example: GROUP
+        protocol:
+          type: string
+          example: torrent
+        seeders:
+          type: number
+          nullable: true
+          example: 123
+        leechers:
+          type: number
+          nullable: true
+          example: 4
+        customFormatScore:
+          type: number
+          example: 1050
+        indexer:
+          type: string
+          example: Indexer Name
+        rejected:
+          type: boolean
+          description: True when the release is rejected by the active profile or temporarily rejected.
+          example: false
+        rejections:
+          type: array
+          items:
+            type: string
+          example: []
+        seasonNumber:
+          type: number
+          nullable: true
+          example: 1
+        fullSeason:
+          type: boolean
+          description: True for a complete season pack.
+          example: false
+        episodeNumbers:
+          type: array
+          items:
+            type: number
+          example:
+            - 1
+        absoluteEpisodeNumbers:
+          type: array
+          items:
+            type: number
+          example:
+            - 1
+        episodeCount:
+          type: number
+          example: 1
+        isPartialSeason:
+          type: boolean
+          example: false
+      required:
+        - id
+        - title
+        - quality
+        - languages
+        - size
+        - ageHours
+        - releaseGroup
+        - protocol
+        - customFormatScore
+        - indexer
+        - rejected
+        - rejections
+    InteractiveSearchEpisodeInfo:
+      type: object
+      properties:
+        episodeNumber:
+          type: number
+          example: 1
+        monitored:
+          type: boolean
+          example: false
+        hasFile:
+          type: boolean
+          example: false
+      required:
+        - episodeNumber
+        - monitored
+        - hasFile
+    InteractiveSearchReleasesResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          example: opaque-random-id
+        mediaType:
+          type: string
+          enum:
+            - movie
+            - tv
+          example: tv
+        seasonNumber:
+          type: number
+          nullable: true
+          example: 1
+        fetchedAt:
+          type: string
+          example: '2026-12-22T10:00:00.000Z'
+        totalResults:
+          type: number
+          example: 42
+        truncated:
+          type: boolean
+          description: True when the results exceeded the per-response cap and were cut off.
+          example: false
+        episodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchEpisodeInfo'
+        releases:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchRelease'
+      required:
+        - sessionId
+        - mediaType
+        - seasonNumber
+        - fetchedAt
+        - totalResults
+        - truncated
+        - episodes
+        - releases
+    InteractiveSearchSelection:
+      type: object
+      properties:
+        releaseId:
+          type: string
+          description: Opaque release ID returned by the releases endpoint.
+          example: opaque-stable-release-id
+        seasonNumber:
+          type: number
+          description: Required for TV selections.
+          example: 1
+      required:
+        - releaseId
+    InteractiveSearchGrabRequest:
+      type: object
+      properties:
+        selections:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchSelection'
+        fillRemaining:
+          type: boolean
+          default: false
+          description: For TV, monitor and search episodes not covered by the selected releases.
+          example: false
+      required:
+        - selections
+    InteractiveSearchGrabError:
+      type: object
+      properties:
+        code:
+          type: string
+          example: release_cache_expired
+        message:
+          type: string
+          example: Couldn't find requested release in cache; search again.
+        retryable:
+          type: boolean
+          example: true
+      required:
+        - code
+        - message
+        - retryable
+    InteractiveSearchGrabResult:
+      type: object
+      properties:
+        releaseId:
+          type: string
+          example: opaque-stable-release-id
+        seasonNumber:
+          type: number
+          nullable: true
+          example: 1
+        success:
+          type: boolean
+          example: true
+        error:
+          $ref: '#/components/schemas/InteractiveSearchGrabError'
+      required:
+        - releaseId
+        - seasonNumber
+        - success
+    InteractiveSearchGrabFreeze:
+      type: object
+      properties:
+        movieMonitored:
+          type: boolean
+          nullable: true
+          description: Resulting monitored state for a movie, or null for a TV session.
+          example: null
+        episodes:
+          type: array
+          items:
+            type: object
+            properties:
+              seasonNumber:
+                type: number
+                example: 1
+              episodeNumbers:
+                type: array
+                items:
+                  type: number
+                example:
+                  - 1
+              monitored:
+                type: boolean
+                example: false
+            required:
+              - seasonNumber
+              - episodeNumbers
+              - monitored
+        errors:
+          type: array
+          items:
+            type: string
+          example: []
+      required:
+        - movieMonitored
+        - episodes
+        - errors
+    InteractiveSearchFillSeason:
+      type: object
+      properties:
+        seasonNumber:
+          type: number
+          example: 1
+        missingEpisodeNumbers:
+          type: array
+          items:
+            type: number
+          example:
+            - 2
+            - 3
+        searchTriggered:
+          type: boolean
+          example: true
+        error:
+          type: string
+          nullable: true
+          example: null
+      required:
+        - seasonNumber
+        - missingEpisodeNumbers
+        - searchTriggered
+        - error
+    InteractiveSearchFillResult:
+      type: object
+      properties:
+        requested:
+          type: boolean
+          example: false
+        seasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchFillSeason'
+      required:
+        - requested
+        - seasons
+    InteractiveSearchGrabResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - success
+            - partial
+            - failed
+          example: partial
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/InteractiveSearchGrabResult'
+        freeze:
+          $ref: '#/components/schemas/InteractiveSearchGrabFreeze'
+        fillRemaining:
+          $ref: '#/components/schemas/InteractiveSearchFillResult'
+        message:
+          type: string
+          example: Some selections could not be grabbed. Your selections are kept for retry.
+      required:
+        - status
+        - results
+        - freeze
+        - fillRemaining
+        - message
+    InteractiveSearchUseProfileRequest:
+      type: object
+      properties:
+        seasons:
+          type: array
+          items:
+            type: number
+            minimum: 0
+          description: TV seasons to restore and search. Defaults depend on the session flow.
+          example:
+            - 1
+            - 2
+    InteractiveSearchUseProfileResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        monitored:
+          type: object
+          properties:
+            movie:
+              type: boolean
+              example: false
+            seasons:
+              type: array
+              items:
+                type: number
+              example:
+                - 1
+                - 2
+            episodes:
+              type: array
+              items:
+                type: number
+              example:
+                - 1
+                - 2
+          required:
+            - movie
+            - seasons
+            - episodes
+        searches:
+          type: object
+          properties:
+            movie:
+              type: boolean
+              nullable: true
+              example: null
+            seasons:
+              type: array
+              items:
+                type: object
+                properties:
+                  seasonNumber:
+                    type: number
+                    example: 1
+                  triggered:
+                    type: boolean
+                    example: true
+                  error:
+                    type: string
+                    nullable: true
+                    example: null
+                required:
+                  - seasonNumber
+                  - triggered
+                  - error
+          required:
+            - movie
+            - seasons
+        errors:
+          type: array
+          items:
+            type: string
+          example: []
+      required:
+        - success
+        - monitored
+        - searches
+        - errors
+    InteractiveSearchRollbackResponse:
+      type: object
+      properties:
+        rolledBack:
+          type: boolean
+          example: false
+        reason:
+          type: string
+          nullable: true
+          example: existing_title
+        keptTitle:
+          type: boolean
+          example: true
+        deletedRequest:
+          type: boolean
+          example: false
+        removedFromArr:
+          type: boolean
+          example: false
+        message:
+          type: string
+          example: The title was kept because it already existed in Radarr or Sonarr.
+      required:
+        - rolledBack
+        - reason
+        - keptTitle
+        - deletedRequest
+        - removedFromArr
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -8357,6 +9011,386 @@ paths:
           description: User, media or request not found
         '500':
           description: Unable to evaluate override rules
+  /interactiveSearch/request:
+    post:
+      summary: Create request and start interactive search
+      description: |
+        Creates a normal Seerr request and adds the title to Radarr or Sonarr without monitoring or automatic search, then creates an interactive search session for the title. Requires `REQUEST_ADVANCED`, the matching request permission for the media type and 4K flag, and auto-approve eligibility.
+
+        Existing titles already present in Radarr or Sonarr are linked without modifying their monitoring, profile, root folder, or search state.
+      tags:
+        - interactiveSearch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InteractiveSearchCreateRequest'
+      responses:
+        '201':
+          description: Request created and interactive search session started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchCreateResponse'
+        '202':
+          description: No Seasons Available (`no_seasons_available`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '400':
+          description: Invalid request body or season selection (`invalid_body`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '403':
+          description: Missing permission (`missing_permission`), not eligible for auto-approval (`not_auto_approved`), quota or blocklist failure, or request creation failed (`request_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Duplicate request (`duplicate_request`), missing TheTVDB ID (`tvdb_id_missing`), or Radarr/Sonarr conflict (`arr_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Radarr or Sonarr connection or authentication error after request rollback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr request timed out (`arr_timeout`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+  /interactiveSearch/target:
+    get:
+      summary: Resolve an existing Radarr or Sonarr title
+      description: |
+        Resolves an existing Radarr or Sonarr title for the movie or series detail page and creates an ephemeral existing-title interactive search session. Requires `REQUEST_ADVANCED` and the matching request permission for the media type and 4K flag.
+      tags:
+        - interactiveSearch
+      parameters:
+        - in: query
+          name: mediaType
+          description: Media type of the title to resolve.
+          required: true
+          schema:
+            type: string
+            enum:
+              - movie
+              - tv
+          example: movie
+        - in: query
+          name: mediaId
+          description: TMDB ID of the movie or series.
+          required: true
+          schema:
+            type: integer
+            example: 603
+        - in: query
+          name: is4k
+          description: Whether to resolve the 4K Radarr or Sonarr title. Accepts a boolean or the strings `true` and `false`.
+          required: false
+          schema:
+            default: false
+            anyOf:
+              - type: boolean
+              - type: string
+                enum:
+                  - 'true'
+                  - 'false'
+          example: false
+      responses:
+        '200':
+          description: Existing title resolved and interactive search session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchTargetResponse'
+        '403':
+          description: Missing permission (`missing_permission`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '404':
+          description: Title not found in Radarr or Sonarr (`not_in_arr`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+  /interactiveSearch/session/{sessionId}/releases:
+    get:
+      summary: Search releases for a session
+      description: |
+        Searches Radarr or Sonarr releases for the session target. Movies return a single release list. TV sessions require `seasonNumber` and return releases for that season together with episode metadata for coverage and gaps.
+      tags:
+        - interactiveSearch
+      parameters:
+        - in: path
+          name: sessionId
+          description: Interactive search session ID.
+          required: true
+          schema:
+            type: string
+          example: opaque-random-id
+        - in: query
+          name: seasonNumber
+          description: Season number to search. Required for TV sessions.
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          example: 1
+        - in: query
+          name: refresh
+          description: If true, bypass the short-lived result cache and search Radarr or Sonarr again.
+          required: false
+          schema:
+            type: boolean
+            default: false
+          example: false
+      responses:
+        '200':
+          description: Releases returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchReleasesResponse'
+        '400':
+          description: Invalid season number (`invalid_season`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '403':
+          description: Missing permission (`missing_permission`) or session belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '404':
+          description: Session expired or target missing (`session_expired`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Season is not part of the requested seasons for this session (`season_not_in_request`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '429':
+          description: Too many concurrent searches for this user or server (`rate_limited`)
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Radarr/Sonarr or indexer error (`arr_unreachable`, `arr_auth_failed`, or `unknown_error`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr release search timed out (`arr_timeout`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+  /interactiveSearch/session/{sessionId}/grab:
+    post:
+      summary: Grab selected releases
+      description: |
+        Grabs the selected releases through Radarr or Sonarr using profile override, then freezes monitoring for successful picks. For TV, selections must not overlap and may be a season pack or non-overlapping episode-level releases. Partial failures are returned per selection with status `partial` or `failed`.
+      tags:
+        - interactiveSearch
+      parameters:
+        - in: path
+          name: sessionId
+          description: Interactive search session ID.
+          required: true
+          schema:
+            type: string
+          example: opaque-random-id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InteractiveSearchGrabRequest'
+      responses:
+        '200':
+          description: Grab processed for all selections
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchGrabResponse'
+        '400':
+          description: Multiple movie selections (`multiple_movie_selections`), overlapping selections (`overlapping_selections`), or invalid season (`invalid_season`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '403':
+          description: Missing permission (`missing_permission`) or session belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '404':
+          description: Session expired or target missing (`session_expired`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Release ID is missing from the server-side release cache or expired (`release_expired`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Radarr or Sonarr error (`grab_failed`, `release_cache_expired`, `arr_unreachable`, `arr_auth_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr grab timed out (`arr_timeout`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+  /interactiveSearch/session/{sessionId}/use-profile-settings:
+    post:
+      summary: Restore profile settings and trigger searches
+      description: |
+        Restores normal monitoring and triggers Radarr `MoviesSearch` or Sonarr `SeasonSearch` for the requested title or seasons. For a new-request session, TV searches are limited to the requested seasons by default. For an existing-title session, TV searches cover all non-special seasons by default unless `seasons` is provided.
+      tags:
+        - interactiveSearch
+      parameters:
+        - in: path
+          name: sessionId
+          description: Interactive search session ID.
+          required: true
+          schema:
+            type: string
+          example: opaque-random-id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InteractiveSearchUseProfileRequest'
+      responses:
+        '200':
+          description: Profile settings restored and searches triggered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchUseProfileResponse'
+        '400':
+          description: Invalid season selection (`invalid_season`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '403':
+          description: Missing permission (`missing_permission`) or session belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '404':
+          description: Session expired or target missing (`session_expired`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '409':
+          description: Season is not available for this session (`season_not_in_request`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Radarr or Sonarr error (`arr_unreachable`, `arr_auth_failed`, or `unknown_error`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr search request timed out (`arr_timeout`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+  /interactiveSearch/session/{sessionId}:
+    delete:
+      summary: Roll back or close an interactive search session
+      description: |
+        Cancels pending release searches and removes the session. For a new-request session created by this flow, rolls back the Seerr request and the Radarr or Sonarr title only when the title was created by this flow, has no file, has no active download, has no other request, and the request is still active. Otherwise the title and request are kept and the response explains why. Existing-title sessions are only cleaned up.
+      tags:
+        - interactiveSearch
+      parameters:
+        - in: path
+          name: sessionId
+          description: Interactive search session ID.
+          required: true
+          schema:
+            type: string
+          example: opaque-random-id
+      responses:
+        '200':
+          description: Rollback or cleanup result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchRollbackResponse'
+        '403':
+          description: Missing permission (`missing_permission`) or session belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '404':
+          description: Session expired (`session_expired`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '502':
+          description: Rollback failed (`rollback_failed`) or Radarr/Sonarr connection error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
+        '504':
+          description: Radarr or Sonarr request timed out (`arr_timeout`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractiveSearchErrorResponse'
 
 security:
   - cookieAuth: []
