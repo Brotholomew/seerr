@@ -1,0 +1,67 @@
+---
+# Fork-only workflow: build the interactive-search branch and publish an immutable image to GHCR.
+# Not part of the upstream feature PR.
+name: Fork Interactive Search Image
+
+on:
+  push:
+    branches:
+      - ci/interactive-search-image
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build and push linux/amd64 image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use public Node base image
+        # Upstream CI authenticates to dhi.io; this fork does not carry those registry secrets.
+        run: |
+          sed -i -E 's|dhi\.io/node:22-alpine3\.24-dev@sha256:[0-9a-f]+|node:22.23.5-alpine3.23|g' Dockerfile
+          grep '^FROM ' Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Commit timestamp
+        id: ts
+        run: echo "TIMESTAMP=$(git log -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/brotholomew/seerr:sha-${{ github.sha }}
+            ghcr.io/brotholomew/seerr:interactive-search
+          build-args: |
+            COMMIT_TAG=${{ github.sha }}
+            SOURCE_DATE_EPOCH=${{ steps.ts.outputs.TIMESTAMP }}
+          provenance: false
+          cache-from: type=gha,scope=fork-interactive-search-amd64
+          cache-to: type=gha,mode=max,scope=fork-interactive-search-amd64
