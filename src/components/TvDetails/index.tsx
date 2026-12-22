@@ -501,10 +501,12 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
     type: 'or',
   });
 
+  // Interactive Search only applies to titles that already exist in the ARR
+  // library (Seerr has an external Radarr/Sonarr item id for them).
+  const hasStandardInteractiveSearchLink =
+    data.mediaInfo?.externalServiceId != null;
   const has4kInteractiveSearchLink =
-    data.mediaInfo?.serviceId4k != null ||
-    data.mediaInfo?.externalServiceId4k != null ||
-    Boolean(data.mediaInfo?.serviceUrl4k);
+    data.mediaInfo?.externalServiceId4k != null;
 
   return (
     <div
@@ -716,12 +718,14 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
             isShowComplete={isComplete}
             is4kShowComplete={is4kComplete}
           />
-          <InteractiveSearchButton
-            mediaType="tv"
-            tmdbId={data.id}
-            onUpdate={() => revalidate()}
-            className="ml-2 first:ml-0"
-          />
+          {hasStandardInteractiveSearchLink && (
+            <InteractiveSearchButton
+              mediaType="tv"
+              tmdbId={data.id}
+              onUpdate={() => revalidate()}
+              className="ml-2 first:ml-0"
+            />
+          )}
           {has4kInteractiveSearchLink && (
             <InteractiveSearchButton
               mediaType="tv"
