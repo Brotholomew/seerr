@@ -4,7 +4,10 @@ import { afterEach, describe, it, mock } from 'node:test';
 import type { AxiosInstance } from 'axios';
 
 import {
+  ARR_QUEUE_MAX_PAGES,
+  ARR_QUEUE_PAGE_SIZE,
   ArrApiError,
+  mapArrApiError,
   RELEASE_SEARCH_TIMEOUT_MS,
 } from '@server/api/servarr/base';
 import type {
@@ -12,6 +15,7 @@ import type {
   RadarrRelease,
 } from '@server/api/servarr/radarr';
 import RadarrAPI from '@server/api/servarr/radarr';
+import logger from '@server/logger';
 import radarrQueueFixture from '@server/test/fixtures/servarr/radarr-queue.json';
 import radarrReleasesFixture from '@server/test/fixtures/servarr/radarr-releases.json';
 import releaseCacheExpiredFixture from '@server/test/fixtures/servarr/release-cache-expired.json';
@@ -528,6 +532,210 @@ describe('RadarrAPI release search and grab', () => {
       }
     );
   });
+
+  it('logs sanitized error fields from wrapped failures', async () => {
+    const radarr = buildRadarr();
+    const logError = mock.method(logger, 'error', () => {});
+    mock.method(getAxios(radarr), 'get', async () => {
+      throw new Error(
+        'request failed for http://user:pass@10.0.0.5:7878?apikey=secret-api-key',
+        {
+          cause: {
+            isAxiosError: true,
+            request: {},
+            message: 'connect ECONNREFUSED 10.0.0.5:7878 secret-api-key',
+            config: {
+              baseURL: 'http://user:pass@10.0.0.5:7878',
+              params: { apikey: 'secret-api-key' },
+            },
+          },
+        }
+      );
+    });
+
+    await assert.rejects(
+      () => radarr.getReleases(42),
+      (e: unknown) => {
+        assert.ok(e instanceof ArrApiError);
+        assert.strictEqual(e.code, 'arr_unreachable');
+        assert.strictEqual(
+          e.message,
+          '[Radarr] Failed to retrieve releases: service unreachable.'
+        );
+        assert.doesNotMatch(
+          e.message,
+          /10\.0\.0\.5|7878|secret-api-key|user:pass/
+        );
+        return true;
+      }
+    );
+
+    assert.strictEqual(logError.mock.callCount(), 1);
+    const [message, metadata] = logError.mock.calls[0].arguments as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    assert.strictEqual(message, 'Failed to retrieve Radarr releases');
+    assert.strictEqual(metadata.errorCode, 'arr_unreachable');
+    assert.strictEqual(metadata.errorName, 'ArrApiError');
+    assert.strictEqual(
+      metadata.errorMessage,
+      '[Radarr] Failed to retrieve releases: service unreachable.'
+    );
+    const serializedLog = JSON.stringify(logError.mock.calls[0].arguments);
+    assert.doesNotMatch(
+      serializedLog,
+      /10\.0\.0\.5|7878|secret-api-key|user:pass/
+    );
+  });
+
+  it('logs sanitized HTTP failures while grabbing without response bodies', async () => {
+    const radarr = buildRadarr();
+    const logError = mock.method(logger, 'error', () => {});
+    mock.method(getAxios(radarr), 'post', async () => {
+      throw new Error('outer wrapper with secret-api-key', {
+        cause: {
+          isAxiosError: true,
+          message: 'Request failed with status code 500',
+          config: { params: { apikey: 'secret-api-key' } },
+          response: {
+            status: 500,
+            data: { message: 'internal secret response detail' },
+          },
+        },
+      });
+    });
+
+    await assert.rejects(
+      () => radarr.grabRelease(radarrReleases[0], { movieId: 42 }),
+      (e: unknown) => {
+        assert.ok(e instanceof ArrApiError);
+        assert.strictEqual(e.code, 'arr_error');
+        assert.strictEqual(e.status, 500);
+        assert.strictEqual(
+          e.message,
+          '[Radarr] Failed to grab release: request failed with status 500.'
+        );
+        return true;
+      }
+    );
+
+    assert.strictEqual(logError.mock.callCount(), 1);
+    const [, metadata] = logError.mock.calls[0].arguments as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    assert.strictEqual(metadata.errorCode, 'arr_error');
+    assert.strictEqual(metadata.errorName, 'ArrApiError');
+    assert.strictEqual(
+      metadata.errorMessage,
+      '[Radarr] Failed to grab release: request failed with status 500.'
+    );
+    const serializedLog = JSON.stringify(logError.mock.calls[0].arguments);
+    assert.doesNotMatch(
+      serializedLog,
+      /internal secret response detail|secret-api-key/
+    );
+  });
+});
+
+describe('mapArrApiError', () => {
+  it('walks nested cause chains to map wrapped errors', () => {
+    const cases: {
+      cause: unknown;
+      code: string;
+      status?: number;
+      retryable: boolean;
+    }[] = [
+      {
+        cause: {
+          isAxiosError: true,
+          code: 'ECONNABORTED',
+          message: 'timeout of 180000ms exceeded',
+        },
+        code: 'arr_timeout',
+        retryable: true,
+      },
+      {
+        cause: { response: { status: 401 } },
+        code: 'arr_auth_failed',
+        status: 401,
+        retryable: false,
+      },
+      {
+        cause: {
+          isAxiosError: true,
+          request: {},
+          message: 'connect ECONNREFUSED 10.0.0.5:7878',
+        },
+        code: 'arr_unreachable',
+        retryable: true,
+      },
+      {
+        cause: {
+          response: { status: 404, data: releaseCacheExpiredFixture },
+        },
+        code: 'release_cache_expired',
+        status: 404,
+        retryable: true,
+      },
+      {
+        cause: {
+          response: {
+            status: 500,
+            data: { message: 'internal secret response detail' },
+          },
+        },
+        code: 'arr_error',
+        status: 500,
+        retryable: false,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const outer = new Error(
+        'wrapper with http://user:pass@10.0.0.5:7878?apikey=secret-api-key',
+        {
+          cause: new Error('inner wrapper', { cause: testCase.cause }),
+        }
+      );
+      const mapped = mapArrApiError(outer, 'Radarr', 'Failed test action');
+
+      assert.ok(mapped instanceof ArrApiError);
+      assert.strictEqual(mapped.code, testCase.code);
+      assert.strictEqual(mapped.status, testCase.status);
+      assert.strictEqual(mapped.retryable, testCase.retryable);
+      assert.strictEqual(mapped.cause, outer);
+      assert.doesNotMatch(
+        mapped.message,
+        /10\.0\.0\.5|7878|secret-api-key|user:pass|internal secret response detail/
+      );
+    }
+  });
+
+  it('handles cyclic cause chains without looping', () => {
+    const cyclic = new Error('wrapper') as Error & { cause?: unknown };
+    cyclic.cause = cyclic;
+
+    const mapped = mapArrApiError(cyclic, 'Radarr', 'Failed test action');
+
+    assert.ok(mapped instanceof ArrApiError);
+    assert.strictEqual(mapped.code, 'arr_error');
+    assert.strictEqual(
+      mapped.message,
+      '[Radarr] Failed test action: request failed.'
+    );
+  });
+
+  it('returns a nested ArrApiError unchanged through wrappers', () => {
+    const nested = new ArrApiError('arr_timeout', 'timed out');
+    const outer = new Error('wrapper', { cause: nested });
+
+    assert.strictEqual(
+      mapArrApiError(outer, 'Radarr', 'Failed test action'),
+      nested
+    );
+  });
 });
 
 describe('RadarrAPI addMovieUnmonitored', () => {
@@ -815,6 +1023,13 @@ describe('RadarrAPI searchMovie', () => {
 describe('RadarrAPI getQueue', () => {
   afterEach(() => mock.restoreAll());
 
+  const queuedMovie = radarrQueueFixture.records[0];
+  const makeQueueRecord = (id: number) => ({
+    ...queuedMovie,
+    id,
+    movieId: id,
+  });
+
   it('returns queue records including movie metadata', async () => {
     const radarr = buildRadarr();
     const get = mock.method(getAxios(radarr), 'get', async () => ({
@@ -826,9 +1041,96 @@ describe('RadarrAPI getQueue', () => {
     assert.strictEqual(get.mock.calls[0].arguments[0], '/queue');
     assert.deepStrictEqual(
       (get.mock.calls[0].arguments[1] as { params: unknown }).params,
-      { includeEpisode: true }
+      {
+        includeEpisode: true,
+        page: 1,
+        pageSize: ARR_QUEUE_PAGE_SIZE,
+      }
     );
     assert.strictEqual(queue.length, 1);
     assert.strictEqual(queue[0].movieId, 42);
+  });
+
+  it('fetches all queue pages until totalRecords are collected', async () => {
+    const radarr = buildRadarr();
+    const totalRecords = ARR_QUEUE_PAGE_SIZE + 3;
+    const allRecords = Array.from({ length: totalRecords }, (_, index) =>
+      makeQueueRecord(index + 1)
+    );
+    const get = mock.method(
+      getAxios(radarr),
+      'get',
+      async (_url: string, config: { params: Record<string, unknown> }) => {
+        const page = Number(config.params.page);
+        const pageSize = Number(config.params.pageSize);
+        const start = (page - 1) * pageSize;
+
+        return {
+          data: {
+            page,
+            pageSize,
+            sortKey: 'timeleft',
+            sortDirection: 'ascending',
+            totalRecords,
+            records: allRecords.slice(start, start + pageSize),
+          },
+        };
+      }
+    );
+
+    const queue = await radarr.getQueue();
+
+    assert.strictEqual(queue.length, totalRecords);
+    assert.strictEqual(queue[0].movieId, 1);
+    assert.strictEqual(queue[totalRecords - 1].movieId, totalRecords);
+    assert.strictEqual(get.mock.callCount(), 2);
+    for (const [index, call] of get.mock.calls.entries()) {
+      assert.strictEqual(call.arguments[0], '/queue');
+      assert.deepStrictEqual(
+        (call.arguments[1] as { params: unknown }).params,
+        {
+          includeEpisode: true,
+          page: index + 1,
+          pageSize: ARR_QUEUE_PAGE_SIZE,
+        }
+      );
+    }
+  });
+
+  it('stops after the first page when totalRecords is missing', async () => {
+    const radarr = buildRadarr();
+    const get = mock.method(getAxios(radarr), 'get', async () => ({
+      data: {
+        page: 1,
+        pageSize: ARR_QUEUE_PAGE_SIZE,
+        records: [makeQueueRecord(1)],
+      },
+    }));
+
+    const queue = await radarr.getQueue();
+
+    assert.strictEqual(queue.length, 1);
+    assert.strictEqual(get.mock.callCount(), 1);
+  });
+
+  it('stops at the maximum page guard for runaway pagination', async () => {
+    const radarr = buildRadarr();
+    let page = 0;
+    const get = mock.method(getAxios(radarr), 'get', async () => {
+      page += 1;
+      return {
+        data: {
+          page,
+          pageSize: 1,
+          totalRecords: Number.MAX_SAFE_INTEGER,
+          records: [makeQueueRecord(page)],
+        },
+      };
+    });
+
+    const queue = await radarr.getQueue();
+
+    assert.strictEqual(get.mock.callCount(), ARR_QUEUE_MAX_PAGES);
+    assert.strictEqual(queue.length, ARR_QUEUE_MAX_PAGES);
   });
 });

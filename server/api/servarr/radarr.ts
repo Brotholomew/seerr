@@ -2,6 +2,7 @@ import logger from '@server/logger';
 import type { AxiosResponse } from 'axios';
 import ServarrBase, {
   ArrApiError,
+  getArrApiErrorLogContext,
   mapArrApiError,
   RELEASE_SEARCH_TIMEOUT_MS,
 } from './base';
@@ -203,12 +204,19 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
 
       return response.data;
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Radarr',
+        'Failed to retrieve releases'
+      );
       logger.error('Failed to retrieve Radarr releases', {
         label: 'Radarr API',
         movieId,
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
       });
-      throw mapArrApiError(e, 'Radarr', 'Failed to retrieve releases');
+      throw mappedError;
     }
   }
 
@@ -235,12 +243,15 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
         signal: options.signal,
       });
     } catch (e) {
+      const mappedError = mapArrApiError(e, 'Radarr', 'Failed to grab release');
       logger.error('Failed to grab Radarr release', {
         label: 'Radarr API',
         movieId: options.movieId,
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
       });
-      throw mapArrApiError(e, 'Radarr', 'Failed to grab release');
+      throw mappedError;
     }
   }
 
@@ -255,7 +266,11 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
     } catch (e) {
       logger.error('Error retrieving movie by TMDB ID', {
         label: 'Radarr API',
-        errorMessage: e.message,
+        ...getArrApiErrorLogContext(
+          e,
+          'Radarr',
+          'Failed to retrieve movie by TMDB ID'
+        ),
         tmdbId: id,
       });
       throw e;
@@ -397,9 +412,8 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
         'Failed to add movie to Radarr. This might happen if the movie already exists, in which case you can safely ignore this error.',
         {
           label: 'Radarr',
-          errorMessage: e.message,
+          ...getArrApiErrorLogContext(e, 'Radarr', 'Failed to add movie'),
           options,
-          response: e?.response?.data,
         }
       );
       throw new Error('Failed to add movie to Radarr', { cause: e });
@@ -462,13 +476,16 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
         throw e;
       }
 
+      const mappedError = mapArrApiError(e, 'Radarr', 'Failed to add movie');
       logger.error('Failed to add movie to Radarr', {
         label: 'Radarr',
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
         tmdbId: options.tmdbId,
       });
 
-      throw mapArrApiError(e, 'Radarr', 'Failed to add movie');
+      throw mappedError;
     }
   }
 
@@ -484,17 +501,24 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
     try {
       await this.runCommand('MoviesSearch', { movieIds: [movieId] });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Radarr',
+        'Failed to start movie search'
+      );
       logger.error(
         'Something went wrong while executing Radarr movie search.',
         {
           label: 'Radarr API',
-          errorMessage: e.message,
+          errorCode: mappedError.code,
+          errorName: mappedError.name,
+          errorMessage: mappedError.message,
           movieId,
         }
       );
 
       if (throwOnError) {
-        throw mapArrApiError(e, 'Radarr', 'Failed to start movie search');
+        throw mappedError;
       }
     }
   }
@@ -512,12 +536,19 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
         monitored,
       });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Radarr',
+        'Failed to update movie monitoring'
+      );
       logger.error('Failed to update Radarr movie monitoring', {
         label: 'Radarr API',
         movieId,
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
       });
-      throw mapArrApiError(e, 'Radarr', 'Failed to update movie monitoring');
+      throw mappedError;
     }
   }
 
@@ -540,7 +571,15 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
         });
         return;
       }
-      throw mapArrApiError(e, 'Radarr', 'Failed to remove movie');
+      const mappedError = mapArrApiError(e, 'Radarr', 'Failed to remove movie');
+      logger.error('Failed to remove Radarr movie', {
+        label: 'Radarr API',
+        movieId,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
+      });
+      throw mappedError;
     }
   }
 

@@ -2,6 +2,7 @@ import logger from '@server/logger';
 import type { AxiosResponse } from 'axios';
 import ServarrBase, {
   ArrApiError,
+  getArrApiErrorLogContext,
   mapArrApiError,
   RELEASE_SEARCH_TIMEOUT_MS,
 } from './base';
@@ -292,13 +293,20 @@ class SonarrAPI extends ServarrBase<{
 
       return response.data;
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to retrieve releases'
+      );
       logger.error('Failed to retrieve Sonarr releases', {
         label: 'Sonarr API',
         seriesId,
         seasonNumber,
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
       });
-      throw mapArrApiError(e, 'Sonarr', 'Failed to retrieve releases');
+      throw mappedError;
     }
   }
 
@@ -334,12 +342,15 @@ class SonarrAPI extends ServarrBase<{
         signal: options.signal,
       });
     } catch (e) {
+      const mappedError = mapArrApiError(e, 'Sonarr', 'Failed to grab release');
       logger.error('Failed to grab Sonarr release', {
         label: 'Sonarr API',
         seriesId: options.seriesId,
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
       });
-      throw mapArrApiError(e, 'Sonarr', 'Failed to grab release');
+      throw mappedError;
     }
   }
 
@@ -359,7 +370,11 @@ class SonarrAPI extends ServarrBase<{
     } catch (e) {
       logger.error('Error retrieving series by series title', {
         label: 'Sonarr API',
-        errorMessage: e.message,
+        ...getArrApiErrorLogContext(
+          e,
+          'Sonarr',
+          'Failed to retrieve series by title'
+        ),
         title,
       });
       throw new Error('No series found', { cause: e });
@@ -377,7 +392,11 @@ class SonarrAPI extends ServarrBase<{
     } catch (e) {
       logger.error('Error retrieving series by tvdb ID', {
         label: 'Sonarr API',
-        errorMessage: e.message,
+        ...getArrApiErrorLogContext(
+          e,
+          'Sonarr',
+          'Failed to retrieve series by TVDB ID'
+        ),
         tvdbId: id,
       });
       throw e;
@@ -454,7 +473,11 @@ class SonarrAPI extends ServarrBase<{
           } catch (e) {
             logger.warn('Failed to re-monitor episodes', {
               label: 'Sonarr',
-              errorMessage: e.message,
+              ...getArrApiErrorLogContext(
+                e,
+                'Sonarr',
+                'Failed to re-monitor episodes'
+              ),
               seriesId: newSeriesResponse.data.id,
             });
           }
@@ -535,9 +558,8 @@ class SonarrAPI extends ServarrBase<{
     } catch (e) {
       logger.error('Something went wrong while adding a series to Sonarr.', {
         label: 'Sonarr API',
-        errorMessage: e.message,
+        ...getArrApiErrorLogContext(e, 'Sonarr', 'Failed to add series'),
         options,
-        response: e?.response?.data,
       });
 
       if (e instanceof SonarrMissingSeasonsError) {
@@ -631,7 +653,7 @@ class SonarrAPI extends ServarrBase<{
     } catch (e) {
       logger.error('Failed to add series to Sonarr', {
         label: 'Sonarr API',
-        errorMessage: e instanceof Error ? e.message : undefined,
+        ...getArrApiErrorLogContext(e, 'Sonarr', 'Failed to add series'),
         tvdbId: options.tvdbid,
       });
 
@@ -661,7 +683,11 @@ class SonarrAPI extends ServarrBase<{
         'Something went wrong while retrieving Sonarr language profiles.',
         {
           label: 'Sonarr API',
-          errorMessage: e.message,
+          ...getArrApiErrorLogContext(
+            e,
+            'Sonarr',
+            'Failed to get language profiles'
+          ),
         }
       );
 
@@ -682,7 +708,11 @@ class SonarrAPI extends ServarrBase<{
         'Something went wrong while executing Sonarr missing episode search.',
         {
           label: 'Sonarr API',
-          errorMessage: e.message,
+          ...getArrApiErrorLogContext(
+            e,
+            'Sonarr',
+            'Failed to start series search'
+          ),
           seriesId,
         }
       );
@@ -702,16 +732,23 @@ class SonarrAPI extends ServarrBase<{
     try {
       await this.runCommand('SeasonSearch', { seriesId, seasonNumber });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to start season search'
+      );
       logger.error(
         'Something went wrong while executing Sonarr season search.',
         {
           label: 'Sonarr API',
-          errorMessage: e.message,
+          errorCode: mappedError.code,
+          errorName: mappedError.name,
+          errorMessage: mappedError.message,
           seriesId,
           seasonNumber,
         }
       );
-      throw mapArrApiError(e, 'Sonarr', 'Failed to start season search');
+      throw mappedError;
     }
   }
 
@@ -724,15 +761,22 @@ class SonarrAPI extends ServarrBase<{
     try {
       await this.runCommand('EpisodeSearch', { episodeIds });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to start episode search'
+      );
       logger.error(
         'Something went wrong while executing Sonarr episode search.',
         {
           label: 'Sonarr API',
-          errorMessage: e.message,
+          errorCode: mappedError.code,
+          errorName: mappedError.name,
+          errorMessage: mappedError.message,
           episodeIds,
         }
       );
-      throw mapArrApiError(e, 'Sonarr', 'Failed to start episode search');
+      throw mappedError;
     }
   }
 
@@ -745,7 +789,7 @@ class SonarrAPI extends ServarrBase<{
     } catch (e) {
       logger.error('Failed to retrieve episodes', {
         label: 'Sonarr API',
-        errorMessage: e.message,
+        ...getArrApiErrorLogContext(e, 'Sonarr', 'Failed to get episodes'),
         seriesId,
       });
       throw new Error('Failed to get episodes', { cause: e });
@@ -762,12 +806,19 @@ class SonarrAPI extends ServarrBase<{
         monitored,
       });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to update episode monitoring'
+      );
       logger.error('Failed to update episode monitoring', {
         label: 'Sonarr API',
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
         episodeIds,
       });
-      throw mapArrApiError(e, 'Sonarr', 'Failed to update episode monitoring');
+      throw mappedError;
     }
   }
 
@@ -812,12 +863,19 @@ class SonarrAPI extends ServarrBase<{
         monitored,
       });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to update series monitoring'
+      );
       logger.error('Failed to update Sonarr series monitoring', {
         label: 'Sonarr API',
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
         seriesId,
       });
-      throw mapArrApiError(e, 'Sonarr', 'Failed to update series monitoring');
+      throw mappedError;
     }
   }
 
@@ -841,13 +899,20 @@ class SonarrAPI extends ServarrBase<{
         ),
       });
     } catch (e) {
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to update season monitoring'
+      );
       logger.error('Failed to update Sonarr season monitoring', {
         label: 'Sonarr API',
-        errorMessage: e instanceof Error ? e.message : undefined,
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
         seriesId,
         seasonNumbers,
       });
-      throw mapArrApiError(e, 'Sonarr', 'Failed to update season monitoring');
+      throw mappedError;
     }
   }
 
@@ -871,7 +936,19 @@ class SonarrAPI extends ServarrBase<{
         });
         return;
       }
-      throw mapArrApiError(e, 'Sonarr', 'Failed to remove series');
+      const mappedError = mapArrApiError(
+        e,
+        'Sonarr',
+        'Failed to remove series'
+      );
+      logger.error('Failed to remove Sonarr series', {
+        label: 'Sonarr API',
+        errorCode: mappedError.code,
+        errorName: mappedError.name,
+        errorMessage: mappedError.message,
+        seriesId,
+      });
+      throw mappedError;
     }
   }
 

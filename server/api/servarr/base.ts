@@ -42,6 +42,8 @@ interface ArrErrorLike {
   code?: unknown;
   name?: unknown;
   message?: unknown;
+  status?: unknown;
+  cause?: unknown;
   isAxiosError?: unknown;
   request?: unknown;
   config?: unknown;
@@ -51,8 +53,68 @@ interface ArrErrorLike {
   };
 }
 
+export const ARR_QUEUE_PAGE_SIZE = 1000;
+export const ARR_QUEUE_MAX_PAGES = 50;
+
 const RELEASE_CACHE_ERROR_PATTERN =
   /requested release in cache|try searching again/i;
+
+export interface ArrApiErrorLogContext {
+  errorCode: ArrApiErrorCode;
+  errorName: string;
+  errorMessage: string;
+}
+
+export function getArrApiErrorLogContext(
+  error: unknown,
+  apiName: string,
+  action: string
+): ArrApiErrorLogContext {
+  const mapped = mapArrApiError(error, apiName, action);
+
+  return {
+    errorCode: mapped.code,
+    errorName: mapped.name,
+    errorMessage: mapped.message,
+  };
+}
+
+function collectErrorChain(error: unknown): ArrErrorLike[] {
+  const chain: ArrErrorLike[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const candidate = current as ArrErrorLike;
+    chain.push(candidate);
+
+    try {
+      current = candidate.cause;
+    } catch {
+      break;
+    }
+  }
+
+  return chain;
+}
+
+function getErrorStatus(error: ArrErrorLike): number | undefined {
+  if (typeof error.response?.status === 'number') {
+    return error.response.status;
+  }
+
+  return typeof error.status === 'number' ? error.status : undefined;
+}
+
+function looksLikeAxiosError(error: ArrErrorLike): boolean {
+  return (
+    error.isAxiosError === true ||
+    Boolean(error.request) ||
+    Boolean(error.config) ||
+    (typeof error.code === 'string' && error.code.length > 0)
+  );
+}
 
 function isTimeoutOrAbort(error: ArrErrorLike): boolean {
   const code = typeof error.code === 'string' ? error.code : '';
@@ -137,11 +199,19 @@ export function mapArrApiError(
     return error;
   }
 
-  const err = (error && typeof error === 'object' ? error : {}) as ArrErrorLike;
-  const status =
-    typeof err.response?.status === 'number' ? err.response.status : undefined;
+  const chain = collectErrorChain(error);
+  const nestedArrError = chain.find(
+    (candidate): candidate is ArrApiError => candidate instanceof ArrApiError
+  );
+  if (nestedArrError) {
+    return nestedArrError;
+  }
 
-  if (isTimeoutOrAbort(err)) {
+  const status = chain
+    .map(getErrorStatus)
+    .find((candidateStatus) => candidateStatus !== undefined);
+
+  if (chain.some(isTimeoutOrAbort)) {
     return new ArrApiError(
       'arr_timeout',
       `[${apiName}] ${action}: request timed out.`,
@@ -157,19 +227,34 @@ export function mapArrApiError(
     );
   }
 
-  if (err.response) {
-    if (
-      status !== undefined &&
-      [400, 404, 409].includes(status) &&
-      isReleaseCacheError(err.response.data, err)
-    ) {
-      return new ArrApiError(
-        'release_cache_expired',
-        "Couldn't find requested release in cache; search again.",
-        { status, retryable: true, cause: error }
-      );
-    }
+  const releaseCacheErrorLike: ArrErrorLike = {
+    message: chain
+      .map((candidate) =>
+        typeof candidate.message === 'string' ? candidate.message : ''
+      )
+      .filter(Boolean)
+      .join('\n'),
+  };
 
+  const hasReleaseCacheError = chain.some((candidate) => {
+    const candidateStatus = getErrorStatus(candidate);
+
+    return (
+      candidateStatus !== undefined &&
+      [400, 404, 409].includes(candidateStatus) &&
+      isReleaseCacheError(candidate.response?.data, releaseCacheErrorLike)
+    );
+  });
+
+  if (hasReleaseCacheError) {
+    return new ArrApiError(
+      'release_cache_expired',
+      "Couldn't find requested release in cache; search again.",
+      { status, retryable: true, cause: error }
+    );
+  }
+
+  if (status !== undefined || chain.some((candidate) => candidate.response)) {
     return new ArrApiError(
       'arr_error',
       status !== undefined
@@ -179,13 +264,7 @@ export function mapArrApiError(
     );
   }
 
-  const looksLikeAxiosError =
-    err.isAxiosError === true ||
-    Boolean(err.request) ||
-    Boolean(err.config) ||
-    (typeof err.code === 'string' && err.code.length > 0);
-
-  if (looksLikeAxiosError) {
+  if (chain.some(looksLikeAxiosError)) {
     return new ArrApiError(
       'arr_unreachable',
       `[${apiName}] ${action}: service unreachable.`,
@@ -367,16 +446,57 @@ class ServarrBase<QueueItemAppendT> extends ExternalAPI {
 
   public getQueue = async (): Promise<(QueueItem & QueueItemAppendT)[]> => {
     try {
-      const response = await this.axios.get<QueueResponse<QueueItemAppendT>>(
-        `/queue`,
-        {
-          params: {
-            includeEpisode: true,
-          },
-        }
-      );
+      const records: (QueueItem & QueueItemAppendT)[] = [];
+      let page = 1;
 
-      return response.data.records;
+      for (
+        let fetchedPages = 0;
+        fetchedPages < ARR_QUEUE_MAX_PAGES;
+        fetchedPages += 1
+      ) {
+        const response = await this.axios.get<QueueResponse<QueueItemAppendT>>(
+          `/queue`,
+          {
+            params: {
+              includeEpisode: true,
+              page,
+              pageSize: ARR_QUEUE_PAGE_SIZE,
+            },
+          }
+        );
+
+        const data = response.data;
+        const pageRecords = Array.isArray(data?.records) ? data.records : [];
+        records.push(...pageRecords);
+
+        const totalRecords =
+          typeof data?.totalRecords === 'number' &&
+          Number.isFinite(data.totalRecords)
+            ? data.totalRecords
+            : undefined;
+
+        if (totalRecords === undefined || pageRecords.length === 0) {
+          break;
+        }
+
+        const responsePageSize =
+          typeof data?.pageSize === 'number' &&
+          Number.isFinite(data.pageSize) &&
+          data.pageSize > 0
+            ? data.pageSize
+            : ARR_QUEUE_PAGE_SIZE;
+
+        if (
+          pageRecords.length < responsePageSize ||
+          records.length >= totalRecords
+        ) {
+          break;
+        }
+
+        page += 1;
+      }
+
+      return records;
     } catch (e) {
       throw new Error(
         `[${this.apiName}] Failed to retrieve queue: ${e.message}`,

@@ -4,6 +4,7 @@ import { afterEach, describe, it, mock } from 'node:test';
 import type { AxiosInstance } from 'axios';
 
 import {
+  ARR_QUEUE_PAGE_SIZE,
   ArrApiError,
   RELEASE_SEARCH_TIMEOUT_MS,
 } from '@server/api/servarr/base';
@@ -14,6 +15,7 @@ import type {
   SonarrSeason,
 } from '@server/api/servarr/sonarr';
 import SonarrAPI from '@server/api/servarr/sonarr';
+import logger from '@server/logger';
 import releaseCacheExpiredFixture from '@server/test/fixtures/servarr/release-cache-expired.json';
 import sonarrQueueFixture from '@server/test/fixtures/servarr/sonarr-queue.json';
 import sonarrReleasesFixture from '@server/test/fixtures/servarr/sonarr-releases.json';
@@ -532,6 +534,66 @@ describe('SonarrAPI release search and grab', () => {
       }
     );
   });
+
+  it('maps wrapped cause chains and logs sanitized error fields', async () => {
+    const sonarr = buildSonarr();
+    const logError = mock.method(logger, 'error', () => {});
+    mock.method(getAxios(sonarr), 'get', async () => {
+      throw new Error(
+        'wrapper http://user:pass@10.0.0.6:8989?apikey=secret-key',
+        {
+          cause: new Error('inner wrapper', {
+            cause: {
+              isAxiosError: true,
+              message: 'Request failed with status code 403 for 10.0.0.6:8989',
+              config: { params: { apikey: 'secret-key' } },
+              response: {
+                status: 403,
+                data: { message: 'internal secret response detail' },
+              },
+            },
+          }),
+        }
+      );
+    });
+
+    await assert.rejects(
+      () => sonarr.getReleases(9, 1),
+      (e: unknown) => {
+        assert.ok(e instanceof ArrApiError);
+        assert.strictEqual(e.code, 'arr_auth_failed');
+        assert.strictEqual(e.status, 403);
+        assert.strictEqual(e.retryable, false);
+        assert.strictEqual(
+          e.message,
+          '[Sonarr] Failed to retrieve releases: authentication failed.'
+        );
+        assert.doesNotMatch(
+          e.message,
+          /10\.0\.0\.6|8989|secret-key|user:pass|internal secret response detail/
+        );
+        return true;
+      }
+    );
+
+    assert.strictEqual(logError.mock.callCount(), 1);
+    const [message, metadata] = logError.mock.calls[0].arguments as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    assert.strictEqual(message, 'Failed to retrieve Sonarr releases');
+    assert.strictEqual(metadata.errorCode, 'arr_auth_failed');
+    assert.strictEqual(metadata.errorName, 'ArrApiError');
+    assert.strictEqual(
+      metadata.errorMessage,
+      '[Sonarr] Failed to retrieve releases: authentication failed.'
+    );
+    const serializedLog = JSON.stringify(logError.mock.calls[0].arguments);
+    assert.doesNotMatch(
+      serializedLog,
+      /10\.0\.0\.6|8989|secret-key|user:pass|internal secret response detail/
+    );
+  });
 });
 
 describe('SonarrAPI addSeriesUnmonitored', () => {
@@ -1020,6 +1082,13 @@ describe('SonarrAPI removeSeriesById', () => {
 describe('SonarrAPI getQueue', () => {
   afterEach(() => mock.restoreAll());
 
+  const queuedEpisode = sonarrQueueFixture.records[0];
+  const makeQueueRecord = (id: number) => ({
+    ...queuedEpisode,
+    id,
+    seriesId: id,
+  });
+
   it('returns queue records including series, season and episode metadata', async () => {
     const sonarr = buildSonarr();
     const get = mock.method(getAxios(sonarr), 'get', async () => ({
@@ -1031,11 +1100,77 @@ describe('SonarrAPI getQueue', () => {
     assert.strictEqual(get.mock.calls[0].arguments[0], '/queue');
     assert.deepStrictEqual(
       (get.mock.calls[0].arguments[1] as { params: unknown }).params,
-      { includeEpisode: true }
+      {
+        includeEpisode: true,
+        page: 1,
+        pageSize: ARR_QUEUE_PAGE_SIZE,
+      }
     );
     assert.strictEqual(queue.length, 1);
     assert.strictEqual(queue[0].seriesId, 9);
     assert.strictEqual(queue[0].episodeId, 101);
     assert.strictEqual(queue[0].seasonNumber, 1);
+  });
+
+  it('fetches all queue pages until totalRecords are collected', async () => {
+    const sonarr = buildSonarr();
+    const totalRecords = ARR_QUEUE_PAGE_SIZE + 2;
+    const allRecords = Array.from({ length: totalRecords }, (_, index) =>
+      makeQueueRecord(index + 1)
+    );
+    const get = mock.method(
+      getAxios(sonarr),
+      'get',
+      async (_url: string, config: { params: Record<string, unknown> }) => {
+        const page = Number(config.params.page);
+        const pageSize = Number(config.params.pageSize);
+        const start = (page - 1) * pageSize;
+
+        return {
+          data: {
+            page,
+            pageSize,
+            sortKey: 'timeleft',
+            sortDirection: 'ascending',
+            totalRecords,
+            records: allRecords.slice(start, start + pageSize),
+          },
+        };
+      }
+    );
+
+    const queue = await sonarr.getQueue();
+
+    assert.strictEqual(queue.length, totalRecords);
+    assert.strictEqual(queue[0].seriesId, 1);
+    assert.strictEqual(queue[totalRecords - 1].seriesId, totalRecords);
+    assert.strictEqual(get.mock.callCount(), 2);
+    for (const [index, call] of get.mock.calls.entries()) {
+      assert.strictEqual(call.arguments[0], '/queue');
+      assert.deepStrictEqual(
+        (call.arguments[1] as { params: unknown }).params,
+        {
+          includeEpisode: true,
+          page: index + 1,
+          pageSize: ARR_QUEUE_PAGE_SIZE,
+        }
+      );
+    }
+  });
+
+  it('stops after the first page when totalRecords is missing', async () => {
+    const sonarr = buildSonarr();
+    const get = mock.method(getAxios(sonarr), 'get', async () => ({
+      data: {
+        page: 1,
+        pageSize: ARR_QUEUE_PAGE_SIZE,
+        records: [makeQueueRecord(1)],
+      },
+    }));
+
+    const queue = await sonarr.getQueue();
+
+    assert.strictEqual(queue.length, 1);
+    assert.strictEqual(get.mock.callCount(), 1);
   });
 });
