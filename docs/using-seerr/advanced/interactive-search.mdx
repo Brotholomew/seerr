@@ -69,13 +69,19 @@ Rollback can also fail partway through operationally, for example if removing th
 
 ## Existing Title Flow
 
-For titles already linked to Radarr or Sonarr, open **Interactive Search** from the movie or series detail page or from the Manage panel. Eligible non-admin users can use this entry; it is not restricted to administrators. The picker opens directly on the existing Radarr or Sonarr title, and there is no add step and no rollback. Closing the picker only clears the temporary session.
+For titles already linked to Radarr or Sonarr, open **Interactive Search** from the movie or series detail page or from the Manage panel. The detail-page and Manage-panel buttons appear only when Seerr has the title linked to the matching Radarr or Sonarr server; titles that are not in the ARR library yet use the request-modal flow instead. Eligible non-admin users can use this entry; it is not restricted to administrators. The picker opens directly on the existing Radarr or Sonarr title, and there is no add step and no rollback. Closing the picker only clears the temporary session.
 
 For TV series, the picker shows the series seasons. All non-special seasons are available, respecting your specials setting, and seasons tied to active requests are highlighted in the picker so you can see which seasons already have requests.
 
 :::warning
 If the movie already has a file in Radarr, or any episode in a TV season already has a file in Sonarr, choosing a lower-quality or non-upgrade release may fail to import. Radarr or Sonarr may accept the grab, but that does not guarantee the release will import or replace the existing file. Seerr warns you when this applies and does not claim the import succeeded.
 :::
+
+## Release Table and Sorting
+
+Release results are displayed in a table with columns for selection, title, status, quality, release type (TV), size, age, languages, custom format score, seeders, leechers, indexer, and release group. Status badges, rejection reasons, selection conflicts, and grab errors remain visible alongside each row.
+
+Click a column header to sort the visible releases by that column. Clicking the same header again reverses the sort direction; an arrow and `aria-sort` state indicate the active column and direction. Numeric columns default to descending when first selected, text columns to ascending, while Age defaults to newest first. Sorting applies after filters, so filtering and sorting can be combined. By default allowed releases are listed first.
 
 ## TV Selection Rules and Coverage
 

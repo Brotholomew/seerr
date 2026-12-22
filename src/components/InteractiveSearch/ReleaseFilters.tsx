@@ -1,149 +1,13 @@
 import Button from '@app/components/Common/Button';
-import { getReleaseKind } from '@app/components/InteractiveSearch/helpers';
 import messages from '@app/components/InteractiveSearch/messages';
+import {
+  defaultReleaseFilterState,
+  type ReleaseFilterState,
+  type ReleaseTvTypeFilter,
+} from '@app/utils/interactiveSearchSorting';
 import type { InteractiveSearchRelease } from '@server/interfaces/api/interactiveSearchInterfaces';
 import { useId, useMemo } from 'react';
 import { useIntl } from 'react-intl';
-
-export type ReleaseStatusFilter = 'all' | 'allowed' | 'rejected';
-export type ReleaseTvTypeFilter = 'all' | 'pack' | 'single' | 'multi';
-export type ReleaseSortOption =
-  | 'approved'
-  | 'rejected'
-  | 'seeders'
-  | 'size'
-  | 'age'
-  | 'quality'
-  | 'customFormatScore'
-  | 'title';
-
-export interface ReleaseFilterState {
-  status: ReleaseStatusFilter;
-  quality: string;
-  language: string;
-  tvType: ReleaseTvTypeFilter;
-  search: string;
-  sort: ReleaseSortOption;
-}
-
-export const defaultReleaseFilterState: ReleaseFilterState = {
-  status: 'all',
-  quality: 'all',
-  language: 'all',
-  tvType: 'all',
-  search: '',
-  sort: 'approved',
-};
-
-const compareText = (left: string, right: string): number =>
-  left.localeCompare(right);
-
-const compareSeeders = (release: InteractiveSearchRelease): number =>
-  release.seeders ?? -1;
-
-export const filterAndSortReleases = (
-  releases: InteractiveSearchRelease[],
-  filters: ReleaseFilterState,
-  mediaType: 'movie' | 'tv'
-): InteractiveSearchRelease[] => {
-  const searchTerm = filters.search.trim().toLowerCase();
-
-  const filtered = releases.filter((release) => {
-    if (filters.status === 'allowed' && release.rejected) {
-      return false;
-    }
-
-    if (filters.status === 'rejected' && !release.rejected) {
-      return false;
-    }
-
-    if (filters.quality !== 'all' && release.quality.name !== filters.quality) {
-      return false;
-    }
-
-    if (
-      filters.language !== 'all' &&
-      !release.languages.some((language) => language.name === filters.language)
-    ) {
-      return false;
-    }
-
-    if (mediaType === 'tv' && filters.tvType !== 'all') {
-      if (getReleaseKind(release) !== filters.tvType) {
-        return false;
-      }
-    }
-
-    if (searchTerm.length > 0) {
-      const haystack = [
-        release.title,
-        release.indexer,
-        release.releaseGroup,
-        release.quality.name,
-      ]
-        .join(' ')
-        .toLowerCase();
-
-      if (!haystack.includes(searchTerm)) {
-        return false;
-      }
-    }
-
-    return true;
-  });
-
-  return [...filtered].sort((left, right) => {
-    switch (filters.sort) {
-      case 'seeders':
-        return (
-          compareSeeders(right) - compareSeeders(left) ||
-          compareText(left.title, right.title)
-        );
-      case 'size':
-        return right.size - left.size || compareText(left.title, right.title);
-      case 'age':
-        return (
-          left.ageHours - right.ageHours || compareText(left.title, right.title)
-        );
-      case 'quality':
-        return (
-          right.quality.resolution - left.quality.resolution ||
-          compareText(left.quality.name, right.quality.name) ||
-          compareText(left.title, right.title)
-        );
-      case 'customFormatScore':
-        return (
-          right.customFormatScore - left.customFormatScore ||
-          compareText(left.title, right.title)
-        );
-      case 'title':
-        return compareText(left.title, right.title);
-      case 'rejected':
-        if (left.rejected !== right.rejected) {
-          return left.rejected ? -1 : 1;
-        }
-
-        return (
-          compareSeeders(right) - compareSeeders(left) ||
-          right.customFormatScore - left.customFormatScore ||
-          right.quality.resolution - left.quality.resolution ||
-          compareText(left.title, right.title)
-        );
-      case 'approved':
-      default:
-        if (left.rejected !== right.rejected) {
-          return left.rejected ? 1 : -1;
-        }
-
-        return (
-          compareSeeders(right) - compareSeeders(left) ||
-          right.customFormatScore - left.customFormatScore ||
-          right.quality.resolution - left.quality.resolution ||
-          compareText(left.title, right.title)
-        );
-    }
-  });
-};
 
 interface ReleaseFiltersProps {
   mediaType: 'movie' | 'tv';
@@ -152,6 +16,9 @@ interface ReleaseFiltersProps {
   visibleCount: number;
   onChange: (filters: ReleaseFilterState) => void;
 }
+
+const compareText = (left: string, right: string): number =>
+  left.localeCompare(right);
 
 const controlClass =
   'mt-1 block w-full rounded-md border border-gray-700 bg-gray-900/70 px-3 py-2 text-sm text-white shadow-sm transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50';
@@ -260,7 +127,7 @@ const ReleaseFilters = ({
 
       <div
         className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
-          mediaType === 'tv' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          mediaType === 'tv' ? 'lg:grid-cols-3' : ''
         }`}
       >
         <div>
@@ -347,48 +214,6 @@ const ReleaseFilters = ({
             </select>
           </div>
         )}
-        <div>
-          <label
-            htmlFor={`${baseId}-sort`}
-            className="block text-xs font-medium text-gray-300"
-          >
-            {intl.formatMessage(messages.filterSort)}
-          </label>
-          <select
-            id={`${baseId}-sort`}
-            value={filters.sort}
-            onChange={(event) =>
-              onChange({
-                ...filters,
-                sort: event.target.value as ReleaseSortOption,
-              })
-            }
-            className={controlClass}
-          >
-            <option value="approved">
-              {intl.formatMessage(messages.sortAllowedFirst)}
-            </option>
-            <option value="rejected">
-              {intl.formatMessage(messages.sortRejectedFirst)}
-            </option>
-            <option value="seeders">
-              {intl.formatMessage(messages.sortSeeders)}
-            </option>
-            <option value="size">
-              {intl.formatMessage(messages.sortSize)}
-            </option>
-            <option value="age">{intl.formatMessage(messages.sortAge)}</option>
-            <option value="quality">
-              {intl.formatMessage(messages.sortQuality)}
-            </option>
-            <option value="customFormatScore">
-              {intl.formatMessage(messages.sortCustomFormatScore)}
-            </option>
-            <option value="title">
-              {intl.formatMessage(messages.sortTitle)}
-            </option>
-          </select>
-        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
