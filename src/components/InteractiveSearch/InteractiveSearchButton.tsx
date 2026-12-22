@@ -157,7 +157,13 @@ const InteractiveSearchButton = ({
           <MagnifyingGlassIcon className="mr-1.5 h-4 w-4" />
         )}
         {intl.formatMessage(
-          loading ? messages.opening : messages.interactiveSearchButton
+          loading
+            ? is4k
+              ? messages.opening4k
+              : messages.opening
+            : is4k
+              ? messages.interactiveSearchButton4k
+              : messages.interactiveSearchButton
         )}
       </Button>
       {session && (

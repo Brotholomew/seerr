@@ -3,6 +3,7 @@ import defineMessages from '@app/utils/defineMessages';
 const messages = defineMessages('components.InteractiveSearch', {
   modalTitle: 'Interactive Search',
   interactiveSearchButton: 'Interactive Search',
+  interactiveSearchButton4k: 'Interactive Search (4K)',
   close: 'Close',
   back: 'Back',
   cancel: 'Cancel',
@@ -17,6 +18,7 @@ const messages = defineMessages('components.InteractiveSearch', {
   retryRollback: 'Retry Rollback',
   retryingRollback: 'Retrying Rollback…',
   opening: 'Opening…',
+  opening4k: 'Opening 4K…',
   fourK: '4K',
   newFlowNotice:
     'This title was added to {serverName} unmonitored and will not search automatically.',
