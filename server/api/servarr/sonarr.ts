@@ -1,6 +1,10 @@
 import logger from '@server/logger';
 import type { AxiosResponse } from 'axios';
-import ServarrBase from './base';
+import ServarrBase, {
+  ArrApiError,
+  mapArrApiError,
+  RELEASE_SEARCH_TIMEOUT_MS,
+} from './base';
 
 export interface SonarrSeason {
   seasonNumber: number;
@@ -14,7 +18,7 @@ export interface SonarrSeason {
     percentOfEpisodes: number;
   };
 }
-interface EpisodeResult {
+export interface EpisodeResult {
   seriesId: number;
   episodeFileId: number;
   seasonNumber: number;
@@ -87,6 +91,108 @@ export interface SonarrSeries {
     releaseGroups: string[];
     percentOfEpisodes: number;
   };
+}
+
+export interface SonarrQuality {
+  quality?: {
+    id?: number;
+    name?: string;
+    source?: string;
+    resolution?: number;
+    modifier?: string;
+  };
+  revision?: {
+    version?: number;
+    real?: number;
+    isRepack?: boolean;
+  };
+}
+
+export interface SonarrLanguage {
+  id: number;
+  name: string;
+}
+
+export interface SonarrReleaseEpisodeInfo {
+  id: number;
+  seasonNumber: number;
+  episodeNumber: number;
+  absoluteEpisodeNumber?: number | null;
+  title?: string;
+}
+
+export interface SonarrRelease {
+  guid: string;
+  indexerId: number;
+  indexer: string;
+  title: string;
+  quality: SonarrQuality;
+  languages: SonarrLanguage[];
+  size: number;
+  ageHours: number;
+  releaseGroup?: string;
+  protocol: string;
+  seeders?: number | null;
+  leechers?: number | null;
+  customFormatScore: number;
+  approved: boolean;
+  rejected: boolean;
+  temporarilyRejected: boolean;
+  rejections: string[];
+  seasonNumber: number;
+  seasonNumbers?: number[];
+  fullSeason: boolean;
+  episodeNumbers?: number[];
+  absoluteEpisodeNumbers?: number[];
+  mappedSeasonNumber?: number | null;
+  mappedEpisodeNumbers?: number[];
+  mappedAbsoluteEpisodeNumbers?: number[];
+  mappedEpisodeInfo?: SonarrReleaseEpisodeInfo[];
+  mappedSeriesId?: number | null;
+  seriesId?: number;
+  episodeId?: number;
+  episodeIds?: number[];
+  shouldOverride?: boolean;
+  downloadUrl?: string;
+  magnetUrl?: string;
+  infoUrl?: string;
+  commentUrl?: string;
+  downloadClientId?: number;
+  downloadClient?: string;
+  qualityWeight?: number;
+  age?: number;
+  ageMinutes?: number;
+  publishDate?: string;
+  sceneSource?: boolean;
+  releaseHash?: string;
+  subGroup?: string;
+  languageWeight?: number;
+  airDate?: string;
+  seriesTitle?: string;
+  tvdbId?: number;
+  tvRageId?: number;
+  imdbId?: string;
+  tmdbId?: number;
+  episodeRequested?: boolean;
+  downloadAllowed?: boolean;
+  releaseWeight?: number;
+  customFormats?: unknown[];
+  sceneMapping?: unknown;
+  infoHash?: string;
+  indexerFlags?: number;
+  isDaily?: boolean;
+  isAbsoluteNumbering?: boolean;
+  isPossibleSpecialEpisode?: boolean;
+  special?: boolean;
+  [key: string]: unknown;
+}
+
+function compactPayload(
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(payload).filter(([, value]) => value !== undefined)
+  );
 }
 
 export interface AddSeriesOptions {
@@ -169,6 +275,71 @@ class SonarrAPI extends ServarrBase<{
         `[Sonarr] Failed to retrieve series by ID: ${e.message}`,
         { cause: e }
       );
+    }
+  }
+
+  public async getReleases(
+    seriesId: number,
+    seasonNumber: number,
+    options: { signal?: AbortSignal; timeout?: number } = {}
+  ): Promise<SonarrRelease[]> {
+    try {
+      const response = await this.axios.get<SonarrRelease[]>('/release', {
+        params: { seriesId, seasonNumber },
+        timeout: options.timeout ?? RELEASE_SEARCH_TIMEOUT_MS,
+        signal: options.signal,
+      });
+
+      return response.data;
+    } catch (e) {
+      logger.error('Failed to retrieve Sonarr releases', {
+        label: 'Sonarr API',
+        seriesId,
+        seasonNumber,
+        errorMessage: e instanceof Error ? e.message : undefined,
+      });
+      throw mapArrApiError(e, 'Sonarr', 'Failed to retrieve releases');
+    }
+  }
+
+  public async grabRelease(
+    release: SonarrRelease,
+    options: {
+      seriesId: number;
+      episodeIds: number[];
+      shouldOverride?: boolean;
+      signal?: AbortSignal;
+      timeout?: number;
+    }
+  ): Promise<void> {
+    if (!options.episodeIds || options.episodeIds.length === 0) {
+      throw new ArrApiError(
+        'arr_error',
+        '[Sonarr] Failed to grab release: at least one episode ID is required.'
+      );
+    }
+
+    const payload = compactPayload({
+      ...release,
+      shouldOverride: options.shouldOverride ?? true,
+      seriesId: options.seriesId,
+      episodeIds: options.episodeIds,
+      quality: release.quality,
+      languages: release.languages,
+    });
+
+    try {
+      await this.axios.post('/release', payload, {
+        timeout: options.timeout ?? RELEASE_SEARCH_TIMEOUT_MS,
+        signal: options.signal,
+      });
+    } catch (e) {
+      logger.error('Failed to grab Sonarr release', {
+        label: 'Sonarr API',
+        seriesId: options.seriesId,
+        errorMessage: e instanceof Error ? e.message : undefined,
+      });
+      throw mapArrApiError(e, 'Sonarr', 'Failed to grab release');
     }
   }
 
@@ -377,6 +548,105 @@ class SonarrAPI extends ServarrBase<{
     }
   }
 
+  public async addSeriesUnmonitored(
+    options: AddSeriesOptions
+  ): Promise<SonarrSeries> {
+    try {
+      const series = await this.getSeriesByTvdbId(options.tvdbid);
+
+      if (series.id) {
+        logger.info(
+          'Series already exists in Sonarr; leaving existing title unchanged',
+          {
+            label: 'Sonarr',
+            seriesId: series.id,
+            seriesTitle: series.title,
+          }
+        );
+        return series;
+      }
+
+      const missingSeasons = options.seasons.filter(
+        (seasonNumber) =>
+          !series.seasons?.some(
+            (season) => season.seasonNumber === seasonNumber
+          )
+      );
+
+      if (
+        missingSeasons.length > 0 &&
+        missingSeasons.length === options.seasons.length
+      ) {
+        throw new SonarrMissingSeasonsError(missingSeasons, series.title);
+      }
+
+      const seasons = (series.seasons ?? []).map((season) => ({
+        seasonNumber: season.seasonNumber,
+        monitored: false,
+      }));
+
+      const createdSeriesResponse = await this.axios.post<SonarrSeries>(
+        '/series',
+        compactPayload({
+          tvdbId: options.tvdbid,
+          title: options.title,
+          qualityProfileId: options.profileId,
+          languageProfileId: options.languageProfileId,
+          seasons,
+          tags: options.tags,
+          seasonFolder: options.seasonFolder,
+          monitored: false,
+          monitorNewItems: options.monitorNewItems,
+          rootFolderPath: options.rootFolderPath,
+          seriesType: options.seriesType,
+          addOptions: {
+            ignoreEpisodesWithFiles: true,
+            searchForMissingEpisodes: false,
+          },
+        })
+      );
+
+      if (!createdSeriesResponse.data.id) {
+        throw new ArrApiError(
+          'arr_error',
+          '[Sonarr] Failed to add series: Sonarr did not accept the series.'
+        );
+      }
+
+      logger.info('Sonarr accepted unmonitored series request', {
+        label: 'Sonarr',
+        seriesId: createdSeriesResponse.data.id,
+        seriesTitle: createdSeriesResponse.data.title,
+      });
+
+      if (missingSeasons.length > 0) {
+        throw new SonarrMissingSeasonsError(
+          missingSeasons,
+          series.title,
+          createdSeriesResponse.data
+        );
+      }
+
+      return createdSeriesResponse.data;
+    } catch (e) {
+      logger.error('Failed to add series to Sonarr', {
+        label: 'Sonarr API',
+        errorMessage: e instanceof Error ? e.message : undefined,
+        tvdbId: options.tvdbid,
+      });
+
+      if (e instanceof SonarrMissingSeasonsError) {
+        throw e;
+      }
+
+      if (e instanceof ArrApiError) {
+        throw e;
+      }
+
+      throw mapArrApiError(e, 'Sonarr', 'Failed to add series');
+    }
+  }
+
   public async getLanguageProfiles(): Promise<LanguageProfile[]> {
     try {
       const data = await this.getRolling<LanguageProfile[]>(
@@ -419,6 +689,53 @@ class SonarrAPI extends ServarrBase<{
     }
   }
 
+  public async searchSeason(
+    seriesId: number,
+    seasonNumber: number
+  ): Promise<void> {
+    logger.info('Executing season search command.', {
+      label: 'Sonarr API',
+      seriesId,
+      seasonNumber,
+    });
+
+    try {
+      await this.runCommand('SeasonSearch', { seriesId, seasonNumber });
+    } catch (e) {
+      logger.error(
+        'Something went wrong while executing Sonarr season search.',
+        {
+          label: 'Sonarr API',
+          errorMessage: e.message,
+          seriesId,
+          seasonNumber,
+        }
+      );
+      throw mapArrApiError(e, 'Sonarr', 'Failed to start season search');
+    }
+  }
+
+  public async searchEpisodes(episodeIds: number[]): Promise<void> {
+    logger.info('Executing episode search command.', {
+      label: 'Sonarr API',
+      episodeIds,
+    });
+
+    try {
+      await this.runCommand('EpisodeSearch', { episodeIds });
+    } catch (e) {
+      logger.error(
+        'Something went wrong while executing Sonarr episode search.',
+        {
+          label: 'Sonarr API',
+          errorMessage: e.message,
+          episodeIds,
+        }
+      );
+      throw mapArrApiError(e, 'Sonarr', 'Failed to start episode search');
+    }
+  }
+
   public async getEpisodes(seriesId: number): Promise<EpisodeResult[]> {
     try {
       const response = await this.axios.get<EpisodeResult[]>('/episode', {
@@ -435,20 +752,27 @@ class SonarrAPI extends ServarrBase<{
     }
   }
 
-  public async monitorEpisodes(episodeIds: number[]): Promise<void> {
+  public async setEpisodesMonitored(
+    episodeIds: number[],
+    monitored: boolean
+  ): Promise<void> {
     try {
       await this.axios.put('/episode/monitor', {
         episodeIds,
-        monitored: true,
+        monitored,
       });
     } catch (e) {
-      logger.error('Failed to monitor episodes', {
+      logger.error('Failed to update episode monitoring', {
         label: 'Sonarr API',
-        errorMessage: e.message,
+        errorMessage: e instanceof Error ? e.message : undefined,
         episodeIds,
       });
-      throw new Error('Failed to monitor episodes', { cause: e });
+      throw mapArrApiError(e, 'Sonarr', 'Failed to update episode monitoring');
     }
+  }
+
+  public async monitorEpisodes(episodeIds: number[]): Promise<void> {
+    await this.setEpisodesMonitored(episodeIds, true);
   }
 
   private buildSeasonList(
@@ -475,6 +799,82 @@ class SonarrAPI extends ServarrBase<{
 
     return newSeasons;
   }
+  public async setSeriesMonitored(
+    seriesId: number,
+    monitored: boolean
+  ): Promise<void> {
+    try {
+      const seriesResponse = await this.axios.get<SonarrSeries>(
+        `/series/${seriesId}`
+      );
+      await this.axios.put('/series', {
+        ...seriesResponse.data,
+        monitored,
+      });
+    } catch (e) {
+      logger.error('Failed to update Sonarr series monitoring', {
+        label: 'Sonarr API',
+        errorMessage: e instanceof Error ? e.message : undefined,
+        seriesId,
+      });
+      throw mapArrApiError(e, 'Sonarr', 'Failed to update series monitoring');
+    }
+  }
+
+  public async setSeasonsMonitored(
+    seriesId: number,
+    seasonNumbers: number[],
+    monitored: boolean
+  ): Promise<void> {
+    try {
+      const seriesResponse = await this.axios.get<SonarrSeries>(
+        `/series/${seriesId}`
+      );
+      const series = seriesResponse.data;
+
+      await this.axios.put('/series', {
+        ...series,
+        seasons: (series.seasons ?? []).map((season) =>
+          seasonNumbers.includes(season.seasonNumber)
+            ? { ...season, monitored }
+            : season
+        ),
+      });
+    } catch (e) {
+      logger.error('Failed to update Sonarr season monitoring', {
+        label: 'Sonarr API',
+        errorMessage: e instanceof Error ? e.message : undefined,
+        seriesId,
+        seasonNumbers,
+      });
+      throw mapArrApiError(e, 'Sonarr', 'Failed to update season monitoring');
+    }
+  }
+
+  public async removeSeriesById(
+    seriesId: number,
+    options: { deleteFiles?: boolean; addImportExclusion?: boolean } = {}
+  ): Promise<void> {
+    try {
+      await this.axios.delete(`/series/${seriesId}`, {
+        params: {
+          deleteFiles: options.deleteFiles ?? false,
+          // Sonarr 4 uses addImportListExclusion for this query parameter.
+          addImportListExclusion: options.addImportExclusion ?? false,
+        },
+      });
+      logger.info(`[Sonarr] Removed series ${seriesId}`);
+    } catch (e) {
+      if (e?.response?.status === 404) {
+        logger.info(`[Sonarr] Series already removed from Sonarr`, {
+          seriesId,
+        });
+        return;
+      }
+      throw mapArrApiError(e, 'Sonarr', 'Failed to remove series');
+    }
+  }
+
   public removeSeries = async (tvdbId: number): Promise<void> => {
     const { id, title } = await this.getSeriesByTvdbId(tvdbId);
 

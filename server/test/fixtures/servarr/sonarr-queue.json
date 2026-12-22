@@ -1,0 +1,42 @@
+{
+  "page": 1,
+  "pageSize": 10,
+  "sortKey": "timeleft",
+  "sortDirection": "ascending",
+  "totalRecords": 1,
+  "records": [
+    {
+      "id": 202,
+      "seriesId": 9,
+      "episodeId": 101,
+      "seasonNumber": 1,
+      "size": 1073741824,
+      "title": "Test Show S01E01 1080p WEB-DL x264-GRP",
+      "sizeleft": 536870912,
+      "timeleft": "00:05:00",
+      "estimatedCompletionTime": "2026-12-22T12:05:00Z",
+      "status": "downloading",
+      "trackedDownloadStatus": "ok",
+      "trackedDownloadState": "downloading",
+      "downloadId": "DEF456",
+      "protocol": "torrent",
+      "downloadClient": "Transmission",
+      "indexer": "Indexer A",
+      "episode": {
+        "seriesId": 9,
+        "episodeFileId": 0,
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "title": "Pilot",
+        "airDate": "2026-01-01",
+        "airDateUtc": "2026-01-01T00:00:00Z",
+        "overview": "",
+        "hasFile": false,
+        "monitored": false,
+        "absoluteEpisodeNumber": 1,
+        "unverifiedSceneNumbering": false,
+        "id": 101
+      }
+    }
+  ]
+}

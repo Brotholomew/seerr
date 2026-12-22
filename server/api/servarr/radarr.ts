@@ -1,6 +1,10 @@
 import logger from '@server/logger';
 import type { AxiosResponse } from 'axios';
-import ServarrBase from './base';
+import ServarrBase, {
+  ArrApiError,
+  mapArrApiError,
+  RELEASE_SEARCH_TIMEOUT_MS,
+} from './base';
 
 export interface RadarrMovieOptions {
   title: string;
@@ -64,6 +68,82 @@ export interface RadarrMovie {
   };
 }
 
+export interface RadarrQuality {
+  quality?: {
+    id?: number;
+    name?: string;
+    source?: string;
+    resolution?: number;
+    modifier?: string;
+  };
+  revision?: {
+    version?: number;
+    real?: number;
+    isRepack?: boolean;
+  };
+}
+
+export interface RadarrLanguage {
+  id: number;
+  name: string;
+}
+
+export interface RadarrRelease {
+  guid: string;
+  indexerId: number;
+  indexer: string;
+  title: string;
+  quality: RadarrQuality;
+  languages: RadarrLanguage[];
+  size: number;
+  ageHours: number;
+  releaseGroup?: string;
+  protocol: string;
+  seeders?: number | null;
+  leechers?: number | null;
+  customFormatScore: number;
+  approved: boolean;
+  rejected: boolean;
+  temporarilyRejected: boolean;
+  rejections: string[];
+  movieId?: number;
+  downloadUrl?: string;
+  magnetUrl?: string;
+  infoUrl?: string;
+  commentUrl?: string;
+  shouldOverride?: boolean;
+  downloadClientId?: number;
+  downloadClient?: string;
+  qualityWeight?: number;
+  age?: number;
+  ageMinutes?: number;
+  publishDate?: string;
+  tmdbId?: number;
+  imdbId?: number;
+  movieTitles?: string[];
+  mappedMovieId?: number | null;
+  customFormats?: unknown[];
+  history?: unknown;
+  sceneSource?: boolean;
+  releaseHash?: string;
+  subGroup?: string;
+  edition?: string;
+  movieRequested?: boolean;
+  downloadAllowed?: boolean;
+  releaseWeight?: number;
+  infoHash?: string;
+  indexerFlags?: unknown;
+  [key: string]: unknown;
+}
+
+function compactPayload(
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(payload).filter(([, value]) => value !== undefined)
+  );
+}
+
 class RadarrAPI extends ServarrBase<{ movieId: number }> {
   constructor({ url, apiKey }: { url: string; apiKey: string }) {
     super({ url, apiKey, cacheName: 'radarr', apiName: 'Radarr' });
@@ -109,6 +189,60 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
       });
     }
   };
+
+  public async getReleases(
+    movieId: number,
+    options: { signal?: AbortSignal; timeout?: number } = {}
+  ): Promise<RadarrRelease[]> {
+    try {
+      const response = await this.axios.get<RadarrRelease[]>('/release', {
+        params: { movieId },
+        timeout: options.timeout ?? RELEASE_SEARCH_TIMEOUT_MS,
+        signal: options.signal,
+      });
+
+      return response.data;
+    } catch (e) {
+      logger.error('Failed to retrieve Radarr releases', {
+        label: 'Radarr API',
+        movieId,
+        errorMessage: e instanceof Error ? e.message : undefined,
+      });
+      throw mapArrApiError(e, 'Radarr', 'Failed to retrieve releases');
+    }
+  }
+
+  public async grabRelease(
+    release: RadarrRelease,
+    options: {
+      movieId: number;
+      shouldOverride?: boolean;
+      signal?: AbortSignal;
+      timeout?: number;
+    }
+  ): Promise<void> {
+    const payload = compactPayload({
+      ...release,
+      shouldOverride: options.shouldOverride ?? true,
+      movieId: options.movieId,
+      quality: release.quality,
+      languages: release.languages,
+    });
+
+    try {
+      await this.axios.post('/release', payload, {
+        timeout: options.timeout ?? RELEASE_SEARCH_TIMEOUT_MS,
+        signal: options.signal,
+      });
+    } catch (e) {
+      logger.error('Failed to grab Radarr release', {
+        label: 'Radarr API',
+        movieId: options.movieId,
+        errorMessage: e instanceof Error ? e.message : undefined,
+      });
+      throw mapArrApiError(e, 'Radarr', 'Failed to grab release');
+    }
+  }
 
   public async getMovieByTmdbId(id: number): Promise<RadarrMovie> {
     let response: AxiosResponse<RadarrMovie[]>;
@@ -272,7 +406,76 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
     }
   };
 
-  public async searchMovie(movieId: number): Promise<void> {
+  public async addMovieUnmonitored(
+    options: RadarrMovieOptions
+  ): Promise<RadarrMovie> {
+    try {
+      const movie = await this.getMovieByTmdbId(options.tmdbId);
+
+      if (movie.id) {
+        logger.info(
+          'Movie already exists in Radarr; leaving existing title unchanged',
+          {
+            label: 'Radarr',
+            movieId: movie.id,
+            movieTitle: movie.title,
+          }
+        );
+        return movie;
+      }
+
+      const response = await this.axios.post<RadarrMovie>(
+        '/movie',
+        compactPayload({
+          title: options.title,
+          qualityProfileId: options.qualityProfileId,
+          profileId: options.profileId,
+          titleSlug: options.tmdbId.toString(),
+          minimumAvailability: options.minimumAvailability,
+          tmdbId: options.tmdbId,
+          year: options.year,
+          rootFolderPath: options.rootFolderPath,
+          monitored: false,
+          tags: options.tags,
+          addOptions: {
+            searchForMovie: false,
+          },
+        })
+      );
+
+      if (!response.data.id) {
+        throw new ArrApiError(
+          'arr_error',
+          '[Radarr] Failed to add movie: Radarr did not accept the movie.'
+        );
+      }
+
+      logger.info('Radarr accepted unmonitored movie request', {
+        label: 'Radarr',
+        movieId: response.data.id,
+        movieTitle: response.data.title,
+      });
+
+      return response.data;
+    } catch (e) {
+      if (e instanceof ArrApiError) {
+        throw e;
+      }
+
+      logger.error('Failed to add movie to Radarr', {
+        label: 'Radarr',
+        errorMessage: e instanceof Error ? e.message : undefined,
+        tmdbId: options.tmdbId,
+      });
+
+      throw mapArrApiError(e, 'Radarr', 'Failed to add movie');
+    }
+  }
+
+  public async searchMovie(
+    movieId: number,
+    throwOnError = false
+  ): Promise<void> {
     logger.info('Executing movie search command', {
       label: 'Radarr API',
       movieId,
@@ -289,8 +492,58 @@ class RadarrAPI extends ServarrBase<{ movieId: number }> {
           movieId,
         }
       );
+
+      if (throwOnError) {
+        throw mapArrApiError(e, 'Radarr', 'Failed to start movie search');
+      }
     }
   }
+
+  public async setMovieMonitored(
+    movieId: number,
+    monitored: boolean
+  ): Promise<void> {
+    try {
+      const movieResponse = await this.axios.get<RadarrMovie>(
+        `/movie/${movieId}`
+      );
+      await this.axios.put('/movie', {
+        ...movieResponse.data,
+        monitored,
+      });
+    } catch (e) {
+      logger.error('Failed to update Radarr movie monitoring', {
+        label: 'Radarr API',
+        movieId,
+        errorMessage: e instanceof Error ? e.message : undefined,
+      });
+      throw mapArrApiError(e, 'Radarr', 'Failed to update movie monitoring');
+    }
+  }
+
+  public async removeMovieById(
+    movieId: number,
+    options: { deleteFiles?: boolean; addImportExclusion?: boolean } = {}
+  ): Promise<void> {
+    try {
+      await this.axios.delete(`/movie/${movieId}`, {
+        params: {
+          deleteFiles: options.deleteFiles ?? false,
+          addImportExclusion: options.addImportExclusion ?? false,
+        },
+      });
+      logger.info(`[Radarr] Removed movie ${movieId}`);
+    } catch (e) {
+      if (e?.response?.status === 404) {
+        logger.info(`[Radarr] Movie already removed from Radarr`, {
+          movieId,
+        });
+        return;
+      }
+      throw mapArrApiError(e, 'Radarr', 'Failed to remove movie');
+    }
+  }
+
   public removeMovie = async (tmdbId: number): Promise<void> => {
     const { id, title } = await this.getMovieByTmdbId(tmdbId);
 

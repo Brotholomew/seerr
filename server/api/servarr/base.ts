@@ -3,6 +3,206 @@ import type { AvailableCacheIds } from '@server/lib/cache';
 import cacheManager from '@server/lib/cache';
 import { getSettings, type DVRSettings } from '@server/lib/settings';
 
+export type ArrApiErrorCode =
+  | 'release_cache_expired'
+  | 'arr_timeout'
+  | 'arr_auth_failed'
+  | 'arr_unreachable'
+  | 'arr_error';
+
+export class ArrApiError extends Error {
+  public readonly code: ArrApiErrorCode;
+  public readonly status?: number;
+  public readonly retryable?: boolean;
+
+  constructor(
+    code: ArrApiErrorCode,
+    message: string,
+    options?: { status?: number; retryable?: boolean; cause?: unknown }
+  ) {
+    super(
+      message,
+      options?.cause !== undefined ? { cause: options.cause } : undefined
+    );
+    this.name = 'ArrApiError';
+    this.code = code;
+    this.status = options?.status;
+    this.retryable = options?.retryable;
+  }
+}
+
+/**
+ * Release searches can take minutes when an indexer relies on a solver such as
+ * FlareSolverr. Keep this timeout scoped to release/grab requests so the global
+ * apiRequestTimeout configuration remains untouched.
+ */
+export const RELEASE_SEARCH_TIMEOUT_MS = 180_000;
+
+interface ArrErrorLike {
+  code?: unknown;
+  name?: unknown;
+  message?: unknown;
+  isAxiosError?: unknown;
+  request?: unknown;
+  config?: unknown;
+  response?: {
+    status?: unknown;
+    data?: unknown;
+  };
+}
+
+const RELEASE_CACHE_ERROR_PATTERN =
+  /requested release in cache|try searching again/i;
+
+function isTimeoutOrAbort(error: ArrErrorLike): boolean {
+  const code = typeof error.code === 'string' ? error.code : '';
+  const name = typeof error.name === 'string' ? error.name : '';
+  const message = typeof error.message === 'string' ? error.message : '';
+
+  if (
+    [
+      'ECONNABORTED',
+      'ETIMEDOUT',
+      'ERR_CANCELED',
+      'ERR_TIMEOUT',
+      'ABORT_ERR',
+    ].includes(code)
+  ) {
+    return true;
+  }
+
+  if (
+    name === 'AbortError' ||
+    name === 'CanceledError' ||
+    name === 'TimeoutError'
+  ) {
+    return true;
+  }
+
+  if (
+    typeof DOMException !== 'undefined' &&
+    error instanceof DOMException &&
+    error.name === 'AbortError'
+  ) {
+    return true;
+  }
+
+  return !error.response && /timeout|aborted|canceled/i.test(message);
+}
+
+function isReleaseCacheError(data: unknown, error: ArrErrorLike): boolean {
+  const texts: string[] = [];
+
+  if (typeof data === 'string') {
+    texts.push(data);
+  } else if (data && typeof data === 'object') {
+    for (const key of [
+      'message',
+      'errorMessage',
+      'error',
+      'title',
+      'detail',
+      'errors',
+    ]) {
+      const value = (data as Record<string, unknown>)[key];
+      if (typeof value === 'string') {
+        texts.push(value);
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string') {
+            texts.push(item);
+          }
+        }
+      }
+    }
+  }
+
+  if (typeof error.message === 'string') {
+    texts.push(error.message);
+  }
+
+  return texts.some((text) => RELEASE_CACHE_ERROR_PATTERN.test(text));
+}
+
+/**
+ * Map an axios/network error to a sanitized ArrApiError. Messages never include
+ * request URLs, credentials or API keys from the underlying axios config.
+ */
+export function mapArrApiError(
+  error: unknown,
+  apiName: string,
+  action: string
+): ArrApiError {
+  if (error instanceof ArrApiError) {
+    return error;
+  }
+
+  const err = (error && typeof error === 'object' ? error : {}) as ArrErrorLike;
+  const status =
+    typeof err.response?.status === 'number' ? err.response.status : undefined;
+
+  if (isTimeoutOrAbort(err)) {
+    return new ArrApiError(
+      'arr_timeout',
+      `[${apiName}] ${action}: request timed out.`,
+      { status, retryable: true, cause: error }
+    );
+  }
+
+  if (status === 401 || status === 403) {
+    return new ArrApiError(
+      'arr_auth_failed',
+      `[${apiName}] ${action}: authentication failed.`,
+      { status, retryable: false, cause: error }
+    );
+  }
+
+  if (err.response) {
+    if (
+      status !== undefined &&
+      [400, 404, 409].includes(status) &&
+      isReleaseCacheError(err.response.data, err)
+    ) {
+      return new ArrApiError(
+        'release_cache_expired',
+        "Couldn't find requested release in cache; search again.",
+        { status, retryable: true, cause: error }
+      );
+    }
+
+    return new ArrApiError(
+      'arr_error',
+      status !== undefined
+        ? `[${apiName}] ${action}: request failed with status ${status}.`
+        : `[${apiName}] ${action}: request failed.`,
+      { status, retryable: false, cause: error }
+    );
+  }
+
+  const looksLikeAxiosError =
+    err.isAxiosError === true ||
+    Boolean(err.request) ||
+    Boolean(err.config) ||
+    (typeof err.code === 'string' && err.code.length > 0);
+
+  if (looksLikeAxiosError) {
+    return new ArrApiError(
+      'arr_unreachable',
+      `[${apiName}] ${action}: service unreachable.`,
+      { retryable: true, cause: error }
+    );
+  }
+
+  return new ArrApiError(
+    'arr_error',
+    `[${apiName}] ${action}: request failed.`,
+    {
+      retryable: false,
+      cause: error,
+    }
+  );
+}
+
 export interface SystemStatus {
   version: string;
   buildTime: Date;
@@ -48,7 +248,7 @@ export interface QualityProfile {
   name: string;
 }
 
-interface QueueItem {
+export interface QueueItem {
   size: number;
   title: string;
   sizeleft: number;
@@ -62,6 +262,10 @@ interface QueueItem {
   downloadClient: string;
   indexer: string;
   id: number;
+  movieId?: number;
+  seriesId?: number;
+  episodeId?: number;
+  seasonNumber?: number;
 }
 
 export interface Tag {
@@ -243,9 +447,7 @@ class ServarrBase<QueueItemAppendT> extends ExternalAPI {
         ...options,
       });
     } catch (e) {
-      throw new Error(`[${this.apiName}] Failed to run command: ${e.message}`, {
-        cause: e,
-      });
+      throw mapArrApiError(e, this.apiName, 'Failed to run command');
     }
   }
 }
