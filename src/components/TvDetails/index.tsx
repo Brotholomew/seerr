@@ -16,6 +16,7 @@ import StatusBadgeMini from '@app/components/Common/StatusBadgeMini';
 import Tag from '@app/components/Common/Tag';
 import Tooltip from '@app/components/Common/Tooltip';
 import ExternalLinkBlock from '@app/components/ExternalLinkBlock';
+import InteractiveSearchButton from '@app/components/InteractiveSearch/InteractiveSearchButton';
 import IssueModal from '@app/components/IssueModal';
 import ManageSlideOver from '@app/components/ManageSlideOver';
 import MediaSlider from '@app/components/MediaSlider';
@@ -500,6 +501,11 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
     type: 'or',
   });
 
+  const has4kInteractiveSearchLink =
+    data.mediaInfo?.serviceId4k != null ||
+    data.mediaInfo?.externalServiceId4k != null ||
+    Boolean(data.mediaInfo?.serviceUrl4k);
+
   return (
     <div
       className="media-page"
@@ -710,6 +716,21 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
             isShowComplete={isComplete}
             is4kShowComplete={is4kComplete}
           />
+          <InteractiveSearchButton
+            mediaType="tv"
+            tmdbId={data.id}
+            onUpdate={() => revalidate()}
+            className="ml-2 first:ml-0"
+          />
+          {has4kInteractiveSearchLink && (
+            <InteractiveSearchButton
+              mediaType="tv"
+              tmdbId={data.id}
+              is4k
+              onUpdate={() => revalidate()}
+              className="ml-2 first:ml-0"
+            />
+          )}
           {(data.mediaInfo?.status === MediaStatus.AVAILABLE ||
             data.mediaInfo?.status === MediaStatus.PARTIALLY_AVAILABLE ||
             (settings.currentSettings.series4kEnabled &&

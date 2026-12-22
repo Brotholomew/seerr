@@ -1,5 +1,6 @@
 import Alert from '@app/components/Common/Alert';
 import Modal from '@app/components/Common/Modal';
+import InteractiveSearchModal from '@app/components/InteractiveSearch';
 import type { RequestOverrides } from '@app/components/RequestModal/AdvancedRequester';
 import AdvancedRequester from '@app/components/RequestModal/AdvancedRequester';
 import QuotaDisplay from '@app/components/RequestModal/QuotaDisplay';
@@ -7,14 +8,21 @@ import useToasts from '@app/hooks/useToasts';
 import { useUser } from '@app/hooks/useUser';
 import globalMessages from '@app/i18n/globalMessages';
 import defineMessages from '@app/utils/defineMessages';
+import { canUseNewInteractiveSearch } from '@app/utils/interactiveSearchPermissions';
 import { MediaStatus } from '@server/constants/media';
 import type { MediaRequest } from '@server/entity/MediaRequest';
 import type { NonFunctionProperties } from '@server/interfaces/api/common';
+import type {
+  InteractiveSearchCreateResponse,
+  InteractiveSearchErrorResponse,
+  InteractiveSearchTarget,
+} from '@server/interfaces/api/interactiveSearchInterfaces';
 import type { QuotaResponse } from '@server/interfaces/api/userInterfaces';
 import { Permission } from '@server/lib/permissions';
 import type { MovieDetails } from '@server/models/Movie';
 import axios from 'axios';
 import { useCallback, useEffect, useState } from 'react';
+import type { IntlShape } from 'react-intl';
 import { useIntl } from 'react-intl';
 import useSWR, { mutate } from 'swr';
 
@@ -35,7 +43,78 @@ const messages = defineMessages('components.RequestModal', {
   requestApproved: 'Request for <strong>{title}</strong> approved!',
   requesterror: 'Something went wrong while submitting the request.',
   pendingapproval: 'Your request is pending approval.',
+  interactiveSearch: 'Interactive Search',
+  interactiveSearchOpening: 'Opening Interactive Search…',
+  interactiveSearchError:
+    'Something went wrong while starting Interactive Search.',
+  interactiveSearchPermissionError:
+    'You do not have permission to use Interactive Search.',
+  interactiveSearchNotAutoApproved:
+    'You do not have permission to use Interactive Search without approval.',
+  interactiveSearchQuotaError: 'This request exceeds your quota.',
+  interactiveSearchDuplicateError: 'A request already exists for this title.',
+  interactiveSearchBlocklisted: 'This title is blocklisted.',
+  interactiveSearchNotInArr: 'This title is not available in Radarr or Sonarr.',
+  interactiveSearchTvdbIdMissing: 'TheTVDB ID is missing for this series.',
+  interactiveSearchArrConflict: 'Radarr or Sonarr reported a conflict.',
+  interactiveSearchTimeout: 'The request timed out. Try again in a moment.',
+  interactiveSearchUnreachable:
+    'Radarr or Sonarr is unreachable. Try again in a moment.',
+  interactiveSearchNoSeasons: 'No seasons are available to request.',
 });
+
+const getInteractiveSearchErrorMessage = (
+  intl: IntlShape,
+  error: unknown
+): string => {
+  const data = axios.isAxiosError(error)
+    ? (error.response?.data as Partial<InteractiveSearchErrorResponse> | null)
+    : null;
+  const serverMessage =
+    typeof data?.message === 'string' ? data.message.trim() : '';
+
+  if (serverMessage) {
+    return /[.!?]$/.test(serverMessage) ? serverMessage : `${serverMessage}.`;
+  }
+
+  switch (data?.code) {
+    case 'missing_permission':
+      return intl.formatMessage(messages.interactiveSearchPermissionError);
+    case 'not_auto_approved':
+      return intl.formatMessage(messages.interactiveSearchNotAutoApproved);
+    case 'quota_exceeded':
+      return intl.formatMessage(messages.interactiveSearchQuotaError);
+    case 'duplicate_request':
+      return intl.formatMessage(messages.interactiveSearchDuplicateError);
+    case 'blocklisted':
+      return intl.formatMessage(messages.interactiveSearchBlocklisted);
+    case 'not_in_arr':
+      return intl.formatMessage(messages.interactiveSearchNotInArr);
+    case 'tvdb_id_missing':
+      return intl.formatMessage(messages.interactiveSearchTvdbIdMissing);
+    case 'arr_conflict':
+      return intl.formatMessage(messages.interactiveSearchArrConflict);
+    case 'no_seasons_available':
+      return intl.formatMessage(messages.interactiveSearchNoSeasons);
+    case 'arr_timeout':
+      return intl.formatMessage(messages.interactiveSearchTimeout);
+    case 'arr_unreachable':
+      return intl.formatMessage(messages.interactiveSearchUnreachable);
+    default:
+      break;
+  }
+
+  if (axios.isAxiosError(error)) {
+    if (error.code === 'ECONNABORTED') {
+      return intl.formatMessage(messages.interactiveSearchTimeout);
+    }
+    if (error.code === 'ERR_NETWORK') {
+      return intl.formatMessage(messages.interactiveSearchUnreachable);
+    }
+  }
+
+  return intl.formatMessage(messages.interactiveSearchError);
+};
 
 interface RequestModalProps extends React.HTMLAttributes<HTMLDivElement> {
   tmdbId: number;
@@ -55,6 +134,10 @@ const MovieRequestModal = ({
   is4k = false,
 }: RequestModalProps) => {
   const [isUpdating, setIsUpdating] = useState(false);
+  const [interactiveSession, setInteractiveSession] = useState<{
+    sessionId: string;
+    target: InteractiveSearchTarget;
+  } | null>(null);
   const [requestOverrides, setRequestOverrides] =
     useState<RequestOverrides | null>(null);
   const { addToast } = useToasts();
@@ -143,6 +226,93 @@ const MovieRequestModal = ({
     intl,
     hasPermission,
   ]);
+
+  const revalidateRequestData = useCallback(() => {
+    mutate('/api/v1/request?filter=all&take=10&sort=modified&skip=0');
+    mutate('/api/v1/request/count');
+    mutate(`/api/v1/movie/${tmdbId}`);
+    const quotaUserId = requestOverrides?.user?.id ?? user?.id;
+    if (quotaUserId) {
+      mutate(`/api/v1/user/${quotaUserId}/quota`);
+    }
+  }, [requestOverrides?.user?.id, tmdbId, user?.id]);
+
+  const createInteractiveRequest = async () => {
+    if (!data || isUpdating) {
+      return;
+    }
+
+    setIsUpdating(true);
+
+    try {
+      let overrideParams = {};
+      if (requestOverrides) {
+        overrideParams = {
+          serverId: requestOverrides.server,
+          profileId: requestOverrides.profile,
+          rootFolder: requestOverrides.folder,
+          userId: requestOverrides.user?.id,
+          tags: requestOverrides.tags,
+        };
+      }
+      const response = await axios.post<InteractiveSearchCreateResponse>(
+        '/api/v1/interactiveSearch/request',
+        {
+          mediaId: data.id,
+          mediaType: 'movie',
+          is4k,
+          ignoreQuota: requestOverrides?.ignoreQuota,
+          ...overrideParams,
+        }
+      );
+
+      revalidateRequestData();
+      setInteractiveSession({
+        sessionId: response.data.sessionId,
+        target: response.data.target,
+      });
+    } catch (error) {
+      addToast(getInteractiveSearchErrorMessage(intl, error), {
+        appearance: 'error',
+        autoDismiss: true,
+      });
+    } finally {
+      setIsUpdating(false);
+      onUpdating?.(false);
+    }
+  };
+
+  const handleInteractiveBack = () => {
+    setInteractiveSession(null);
+    setIsUpdating(false);
+    onUpdating?.(false);
+    revalidateRequestData();
+  };
+
+  const handleInteractiveDataChanged = () => {
+    revalidateRequestData();
+    setIsUpdating(false);
+    onUpdating?.(false);
+  };
+
+  const handleInteractiveComplete = () => {
+    revalidateRequestData();
+    setIsUpdating(false);
+    onUpdating?.(false);
+  };
+
+  const handleInteractiveClose = () => {
+    setInteractiveSession(null);
+    setIsUpdating(false);
+    onUpdating?.(false);
+    revalidateRequestData();
+
+    if (onComplete) {
+      onComplete(MediaStatus.PROCESSING);
+    } else {
+      onCancel?.();
+    }
+  };
 
   const cancelRequest = async () => {
     setIsUpdating(true);
@@ -310,6 +480,20 @@ const MovieRequestModal = ({
     );
   }
 
+  if (interactiveSession) {
+    return (
+      <InteractiveSearchModal
+        mode="new"
+        sessionId={interactiveSession.sessionId}
+        target={interactiveSession.target}
+        onBack={handleInteractiveBack}
+        onClose={handleInteractiveClose}
+        onComplete={handleInteractiveComplete}
+        onDataChanged={handleInteractiveDataChanged}
+      />
+    );
+  }
+
   const hasAutoApprove = hasPermission(
     [
       Permission.MANAGE_REQUESTS,
@@ -319,12 +503,33 @@ const MovieRequestModal = ({
     { type: 'or' }
   );
 
+  const canShowInteractiveSearch =
+    canUseNewInteractiveSearch({
+      hasPermission,
+      mediaType: 'movie',
+      is4k,
+    }) && !(quota?.movie.restricted && !requestOverrides?.ignoreQuota);
+
   return (
     <Modal
       loading={(!data && !error) || !quota}
       backgroundClickable
       onCancel={onCancel}
       onOk={sendRequest}
+      onTertiary={
+        canShowInteractiveSearch ? createInteractiveRequest : undefined
+      }
+      tertiaryText={
+        canShowInteractiveSearch
+          ? intl.formatMessage(
+              isUpdating
+                ? messages.interactiveSearchOpening
+                : messages.interactiveSearch
+            )
+          : undefined
+      }
+      tertiaryDisabled={isUpdating}
+      tertiaryButtonType="default"
       okDisabled={
         isUpdating ||
         (quota?.movie.restricted && !requestOverrides?.ignoreQuota)

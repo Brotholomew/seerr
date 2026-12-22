@@ -15,6 +15,7 @@ import PlayButton from '@app/components/Common/PlayButton';
 import Tag from '@app/components/Common/Tag';
 import Tooltip from '@app/components/Common/Tooltip';
 import ExternalLinkBlock from '@app/components/ExternalLinkBlock';
+import InteractiveSearchButton from '@app/components/InteractiveSearch/InteractiveSearchButton';
 import IssueModal from '@app/components/IssueModal';
 import ManageSlideOver from '@app/components/ManageSlideOver';
 import MediaSlider from '@app/components/MediaSlider';
@@ -454,6 +455,11 @@ const MovieDetails = ({ movie }: MovieDetailsProps) => {
     type: 'or',
   });
 
+  const has4kInteractiveSearchLink =
+    data.mediaInfo?.serviceId4k != null ||
+    data.mediaInfo?.externalServiceId4k != null ||
+    Boolean(data.mediaInfo?.serviceUrl4k);
+
   return (
     <div
       className="media-page"
@@ -652,6 +658,21 @@ const MovieDetails = ({ movie }: MovieDetailsProps) => {
             tmdbId={data.id}
             onUpdate={() => revalidate()}
           />
+          <InteractiveSearchButton
+            mediaType="movie"
+            tmdbId={data.id}
+            onUpdate={() => revalidate()}
+            className="ml-2 first:ml-0"
+          />
+          {has4kInteractiveSearchLink && (
+            <InteractiveSearchButton
+              mediaType="movie"
+              tmdbId={data.id}
+              is4k
+              onUpdate={() => revalidate()}
+              className="ml-2 first:ml-0"
+            />
+          )}
           {(data.mediaInfo?.status === MediaStatus.AVAILABLE ||
             (settings.currentSettings.movie4kEnabled &&
               hasPermission(

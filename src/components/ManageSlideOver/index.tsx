@@ -5,6 +5,7 @@ import ConfirmButton from '@app/components/Common/ConfirmButton';
 import SlideOver from '@app/components/Common/SlideOver';
 import Tooltip from '@app/components/Common/Tooltip';
 import DownloadBlock from '@app/components/DownloadBlock';
+import InteractiveSearchButton from '@app/components/InteractiveSearch/InteractiveSearchButton';
 import IssueBlock from '@app/components/IssueBlock';
 import RequestBlock from '@app/components/RequestBlock';
 import useSettings from '@app/hooks/useSettings';
@@ -12,6 +13,7 @@ import useToasts from '@app/hooks/useToasts';
 import { Permission, useUser } from '@app/hooks/useUser';
 import globalMessages from '@app/i18n/globalMessages';
 import defineMessages from '@app/utils/defineMessages';
+import { canUseInteractiveSearchEntry } from '@app/utils/interactiveSearchPermissions';
 import { Bars4Icon, ServerIcon } from '@heroicons/react/24/outline';
 import {
   CheckCircleIcon,
@@ -80,6 +82,7 @@ const messages = defineMessages('components.ManageSlideOver', {
   playedby: 'Played By',
   movie: 'movie',
   tvshow: 'series',
+  interactiveSearch: 'Interactive Search',
 });
 
 const isMovie = (movie: MovieDetails | TvDetails): movie is MovieDetails => {
@@ -232,6 +235,24 @@ const ManageSlideOver = ({
       (issue) => issue.status === IssueStatus.OPEN
     ) ?? [];
 
+  const has4kInteractiveSearchLink =
+    data.mediaInfo?.serviceId4k != null ||
+    data.mediaInfo?.externalServiceId4k != null ||
+    Boolean(data.mediaInfo?.serviceUrl4k);
+  const canUseStandardInteractiveSearch = canUseInteractiveSearchEntry({
+    hasPermission,
+    mediaType,
+    is4k: false,
+  });
+  const canUse4kInteractiveSearch = canUseInteractiveSearchEntry({
+    hasPermission,
+    mediaType,
+    is4k: true,
+  });
+  const showInteractiveSearch =
+    canUseStandardInteractiveSearch ||
+    (has4kInteractiveSearchLink && canUse4kInteractiveSearch);
+
   const styledPlayCount = (playCount: number): JSX.Element => {
     return (
       <>
@@ -334,6 +355,34 @@ const ManageSlideOver = ({
                   </li>
                 ))}
               </ul>
+            </div>
+          </div>
+        )}
+        {showInteractiveSearch && (
+          <div>
+            <h3 className="mb-2 text-xl font-bold">
+              {intl.formatMessage(messages.interactiveSearch)}
+            </h3>
+            <div className="space-y-2">
+              {canUseStandardInteractiveSearch && (
+                <InteractiveSearchButton
+                  mediaType={mediaType}
+                  tmdbId={data.id}
+                  onUpdate={revalidate}
+                  className="w-full"
+                  buttonType="ghost"
+                />
+              )}
+              {has4kInteractiveSearchLink && canUse4kInteractiveSearch && (
+                <InteractiveSearchButton
+                  mediaType={mediaType}
+                  tmdbId={data.id}
+                  is4k
+                  onUpdate={revalidate}
+                  className="w-full"
+                  buttonType="ghost"
+                />
+              )}
             </div>
           </div>
         )}

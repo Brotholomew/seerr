@@ -1,6 +1,7 @@
 import Alert from '@app/components/Common/Alert';
 import Badge from '@app/components/Common/Badge';
 import Modal from '@app/components/Common/Modal';
+import InteractiveSearchModal from '@app/components/InteractiveSearch';
 import type { RequestOverrides } from '@app/components/RequestModal/AdvancedRequester';
 import AdvancedRequester from '@app/components/RequestModal/AdvancedRequester';
 import QuotaDisplay from '@app/components/RequestModal/QuotaDisplay';
@@ -10,16 +11,23 @@ import useToasts from '@app/hooks/useToasts';
 import { useUser } from '@app/hooks/useUser';
 import globalMessages from '@app/i18n/globalMessages';
 import defineMessages from '@app/utils/defineMessages';
+import { canUseNewInteractiveSearch } from '@app/utils/interactiveSearchPermissions';
 import { ANIME_KEYWORD_ID } from '@server/api/themoviedb/constants';
 import { MediaRequestStatus, MediaStatus } from '@server/constants/media';
 import type { MediaRequest } from '@server/entity/MediaRequest';
 import type SeasonRequest from '@server/entity/SeasonRequest';
 import type { NonFunctionProperties } from '@server/interfaces/api/common';
+import type {
+  InteractiveSearchCreateResponse,
+  InteractiveSearchErrorResponse,
+  InteractiveSearchTarget,
+} from '@server/interfaces/api/interactiveSearchInterfaces';
 import type { QuotaResponse } from '@server/interfaces/api/userInterfaces';
 import { Permission } from '@server/lib/permissions';
 import type { TvDetails } from '@server/models/Tv';
 import axios from 'axios';
 import { useState } from 'react';
+import type { IntlShape } from 'react-intl';
 import { useIntl } from 'react-intl';
 import useSWR, { mutate } from 'swr';
 
@@ -52,7 +60,78 @@ const messages = defineMessages('components.RequestModal', {
   noSeasonsAvailable:
     'All of the selected seasons are already requested or available.',
   pendingapproval: 'Your request is pending approval.',
+  interactiveSearch: 'Interactive Search',
+  interactiveSearchOpening: 'Opening Interactive Search…',
+  interactiveSearchError:
+    'Something went wrong while starting Interactive Search.',
+  interactiveSearchPermissionError:
+    'You do not have permission to use Interactive Search.',
+  interactiveSearchNotAutoApproved:
+    'You do not have permission to use Interactive Search without approval.',
+  interactiveSearchQuotaError: 'This request exceeds your quota.',
+  interactiveSearchDuplicateError: 'A request already exists for this title.',
+  interactiveSearchBlocklisted: 'This title is blocklisted.',
+  interactiveSearchNotInArr: 'This title is not available in Radarr or Sonarr.',
+  interactiveSearchTvdbIdMissing: 'TheTVDB ID is missing for this series.',
+  interactiveSearchArrConflict: 'Radarr or Sonarr reported a conflict.',
+  interactiveSearchTimeout: 'The request timed out. Try again in a moment.',
+  interactiveSearchUnreachable:
+    'Radarr or Sonarr is unreachable. Try again in a moment.',
+  interactiveSearchNoSeasons: 'No seasons are available to request.',
 });
+
+const getInteractiveSearchErrorMessage = (
+  intl: IntlShape,
+  error: unknown
+): string => {
+  const data = axios.isAxiosError(error)
+    ? (error.response?.data as Partial<InteractiveSearchErrorResponse> | null)
+    : null;
+  const serverMessage =
+    typeof data?.message === 'string' ? data.message.trim() : '';
+
+  if (serverMessage) {
+    return /[.!?]$/.test(serverMessage) ? serverMessage : `${serverMessage}.`;
+  }
+
+  switch (data?.code) {
+    case 'missing_permission':
+      return intl.formatMessage(messages.interactiveSearchPermissionError);
+    case 'not_auto_approved':
+      return intl.formatMessage(messages.interactiveSearchNotAutoApproved);
+    case 'quota_exceeded':
+      return intl.formatMessage(messages.interactiveSearchQuotaError);
+    case 'duplicate_request':
+      return intl.formatMessage(messages.interactiveSearchDuplicateError);
+    case 'blocklisted':
+      return intl.formatMessage(messages.interactiveSearchBlocklisted);
+    case 'not_in_arr':
+      return intl.formatMessage(messages.interactiveSearchNotInArr);
+    case 'tvdb_id_missing':
+      return intl.formatMessage(messages.interactiveSearchTvdbIdMissing);
+    case 'arr_conflict':
+      return intl.formatMessage(messages.interactiveSearchArrConflict);
+    case 'no_seasons_available':
+      return intl.formatMessage(messages.interactiveSearchNoSeasons);
+    case 'arr_timeout':
+      return intl.formatMessage(messages.interactiveSearchTimeout);
+    case 'arr_unreachable':
+      return intl.formatMessage(messages.interactiveSearchUnreachable);
+    default:
+      break;
+  }
+
+  if (axios.isAxiosError(error)) {
+    if (error.code === 'ECONNABORTED') {
+      return intl.formatMessage(messages.interactiveSearchTimeout);
+    }
+    if (error.code === 'ERR_NETWORK') {
+      return intl.formatMessage(messages.interactiveSearchUnreachable);
+    }
+  }
+
+  return intl.formatMessage(messages.interactiveSearchError);
+};
 
 interface RequestModalProps extends React.HTMLAttributes<HTMLDivElement> {
   tmdbId: number;
@@ -90,6 +169,11 @@ const TvRequestModal = ({
     show: true,
   });
   const [tvdbId, setTvdbId] = useState<number | undefined>(undefined);
+  const [isInteractiveRequesting, setIsInteractiveRequesting] = useState(false);
+  const [interactiveSession, setInteractiveSession] = useState<{
+    sessionId: string;
+    target: InteractiveSearchTarget;
+  } | null>(null);
   const { data: quota } = useSWR<QuotaResponse>(
     user &&
       (!requestOverrides?.user?.id || hasPermission(Permission.MANAGE_USERS))
@@ -255,6 +339,107 @@ const TvRequestModal = ({
     }
   };
 
+  const revalidateInteractiveSearchData = () => {
+    mutate('/api/v1/request?filter=all&take=10&sort=modified&skip=0');
+    mutate('/api/v1/request/count');
+    mutate(`/api/v1/tv/${tmdbId}`);
+    const quotaUserId = requestOverrides?.user?.id ?? user?.id;
+    if (quotaUserId) {
+      mutate(`/api/v1/user/${quotaUserId}/quota`);
+    }
+  };
+
+  const createInteractiveRequest = async () => {
+    if (
+      !data ||
+      isInteractiveRequesting ||
+      (settings.currentSettings.partialRequestsEnabled &&
+        selectedSeasons.length === 0) ||
+      unrequestedSeasons.length === 0
+    ) {
+      return;
+    }
+
+    setIsInteractiveRequesting(true);
+    onUpdating?.(true);
+
+    try {
+      let overrideParams = {};
+      if (requestOverrides) {
+        overrideParams = {
+          serverId: requestOverrides.server,
+          profileId: requestOverrides.profile,
+          rootFolder: requestOverrides.folder,
+          languageProfileId: requestOverrides.language,
+          userId: requestOverrides?.user?.id,
+          tags: requestOverrides.tags,
+        };
+      }
+      const response = await axios.post<InteractiveSearchCreateResponse>(
+        '/api/v1/interactiveSearch/request',
+        {
+          mediaId: data.id,
+          tvdbId: tvdbId ?? data.externalIds.tvdbId,
+          mediaType: 'tv',
+          is4k,
+          ignoreQuota: requestOverrides?.ignoreQuota,
+          seasons: settings.currentSettings.partialRequestsEnabled
+            ? [...selectedSeasons].sort((a, b) => a - b)
+            : getAllSeasons().filter(
+                (season) => !getAllRequestedSeasons().includes(season)
+              ),
+          ...overrideParams,
+        }
+      );
+
+      revalidateInteractiveSearchData();
+      setInteractiveSession({
+        sessionId: response.data.sessionId,
+        target: response.data.target,
+      });
+    } catch (error) {
+      addToast(getInteractiveSearchErrorMessage(intl, error), {
+        appearance: 'error',
+        autoDismiss: true,
+      });
+    } finally {
+      setIsInteractiveRequesting(false);
+      onUpdating?.(false);
+    }
+  };
+
+  const handleInteractiveBack = () => {
+    setInteractiveSession(null);
+    setIsInteractiveRequesting(false);
+    onUpdating?.(false);
+    revalidateInteractiveSearchData();
+  };
+
+  const handleInteractiveDataChanged = () => {
+    revalidateInteractiveSearchData();
+    setIsInteractiveRequesting(false);
+    onUpdating?.(false);
+  };
+
+  const handleInteractiveComplete = () => {
+    revalidateInteractiveSearchData();
+    setIsInteractiveRequesting(false);
+    onUpdating?.(false);
+  };
+
+  const handleInteractiveClose = () => {
+    setInteractiveSession(null);
+    setIsInteractiveRequesting(false);
+    onUpdating?.(false);
+    revalidateInteractiveSearchData();
+
+    if (onComplete) {
+      onComplete(MediaStatus.PROCESSING);
+    } else {
+      onCancel?.();
+    }
+  };
+
   const getAllSeasons = (): number[] => {
     let allSeasons = (data?.seasons ?? []).filter(
       (season) => season.episodeCount !== 0
@@ -395,6 +580,37 @@ const TvRequestModal = ({
   };
 
   const isOwner = editRequest && editRequest.requestedBy.id === user?.id;
+  const partialRequestsEnabled =
+    settings.currentSettings.partialRequestsEnabled;
+  const quotaBlocksRequest =
+    !partialRequestsEnabled &&
+    Boolean(quota?.tv.limit) &&
+    unrequestedSeasons.length > (quota?.tv.limit ?? 0) &&
+    !requestOverrides?.ignoreQuota;
+  const canShowInteractiveSearch =
+    !editRequest &&
+    canUseNewInteractiveSearch({
+      hasPermission,
+      mediaType: 'tv',
+      is4k,
+    }) &&
+    unrequestedSeasons.length > 0 &&
+    !(partialRequestsEnabled && selectedSeasons.length === 0) &&
+    !quotaBlocksRequest;
+
+  if (interactiveSession) {
+    return (
+      <InteractiveSearchModal
+        mode="new"
+        sessionId={interactiveSession.sessionId}
+        target={interactiveSession.target}
+        onBack={handleInteractiveBack}
+        onClose={handleInteractiveClose}
+        onComplete={handleInteractiveComplete}
+        onDataChanged={handleInteractiveDataChanged}
+      />
+    );
+  }
 
   return data && !error && !data.externalIds.tvdbId && searchModal.show ? (
     <SearchByNameModal
@@ -421,6 +637,20 @@ const TvRequestModal = ({
             : updateRequest()
           : sendRequest()
       }
+      onTertiary={
+        canShowInteractiveSearch ? createInteractiveRequest : undefined
+      }
+      tertiaryText={
+        canShowInteractiveSearch
+          ? intl.formatMessage(
+              isInteractiveRequesting
+                ? messages.interactiveSearchOpening
+                : messages.interactiveSearch
+            )
+          : undefined
+      }
+      tertiaryDisabled={isInteractiveRequesting}
+      tertiaryButtonType="default"
       title={intl.formatMessage(
         editRequest
           ? is4k
