@@ -33,7 +33,9 @@ jobs:
         # Upstream CI authenticates to dhi.io; this fork does not carry those registry secrets.
         run: |
           sed -i -E 's|dhi\.io/node:22-alpine3\.24-dev@sha256:[0-9a-f]+|node:22.23.5-alpine3.23|g' Dockerfile
-          grep '^FROM ' Dockerfile
+          # The official image has no /app directory, unlike dhi.io's base.
+          sed -i 's|^RUN apk add --no-cache tzdata && chown node:node /app$|RUN mkdir -p /app \&\& apk add --no-cache tzdata \&\& chown node:node /app|' Dockerfile
+          grep -nE '^(FROM |RUN mkdir)' Dockerfile
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
